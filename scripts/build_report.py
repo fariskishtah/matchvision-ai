@@ -17,7 +17,8 @@ def build():
     xg = json.loads((ROOT / "models/xg/xg_metrics.json").read_text())
     cnn = json.loads((ROOT / "models/education_cnn/test_metrics.json").read_text())
     det = json.loads((ROOT / "models/detector_pilot_v3/results.json").read_text())
-    followup = json.loads((ROOT / "models/detector/results.json").read_text())
+    followup = json.loads((ROOT / "models/detector_pilot_v4/results.json").read_text())
+    corrected = json.loads((ROOT / "models/detector/results.json").read_text())
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="TitleMV", parent=styles["Title"], fontName="Helvetica-Bold",
@@ -41,8 +42,9 @@ def build():
     rows=[['Metric','Observed value'],['Kaggle GPU','Tesla T4'],['Detector training','3 epochs; batch 8; 640 px'],
           ['Detector test mAP50',f"{det['test_map50']:.4f}"],['Detector test mAP50-95',f"{det['test_map50_95']:.4f}"],
           ['Ball class mAP50-95',f"{det['per_class_map50_95']['Ball']:.4f}"],
-          ['Follow-up mAP50 (exploratory)',f"{followup['test_map50']:.4f}"],
-          ['Follow-up ball mAP50-95',f"{followup['per_class_map50_95']['Ball']:.4f}"],
+          ['v4 ball mAP50-95 (114 images)',f"{followup['per_class_map50_95']['Ball']:.4f}"],
+          ['v5 mAP50 (126 images)',f"{corrected['test_map50']:.4f}"],
+          ['v5 ball mAP50-95 / recall',f"{corrected['per_class_map50_95']['Ball']:.4f} / {corrected['ball_recall']:.4f}"],
           ['xG test shots / matches',f"{xg['test']['shots']} / {xg['test']['matches']}"],
           ['xG test Brier / baseline',f"{xg['test']['brier']:.5f} / {xg['test_constant_train_rate_brier']:.5f}"],
           ['xG test ROC AUC',f"{xg['test']['roc_auc']:.4f}"]]
@@ -53,8 +55,8 @@ def build():
                                ('FONTNAME',(0,0),(-1,0),'Helvetica-Bold'),('FONTSIZE',(0,0),(-1,-1),9),
                                ('BOTTOMPADDING',(0,0),(-1,-1),7),('TOPPADDING',(0,0),(-1,-1),7)]))
     story.extend([table,Spacer(1,18)])
-    section("Video smoke test", "Eight sampled frames from a three-second football clip produced zero ball detections. The possession engine returned unknown for all eight frames. No possession accuracy claim follows from this run.")
-    section("Scope and limits", "The first one-clip detector test found ball mAP50-95 of zero. The follow-up reached 0.0994, but its reused test clip makes that result exploratory. Team transfer, player/ball tracking metrics, and possession agreement with human labels are N/A. Event-data xG is not automatic video xG.")
+    section("Video smoke test", "The selected v5 checkpoint processed 375 sampled frames over 30 seconds. It detected a ball in three frames (0.8 percent) and returned unknown possession in all 375. No possession accuracy claim follows from this run.")
+    section("Scope and limits", "The initial detector test found ball mAP50-95 of zero. Version 4 reached 0.0994 but skipped 12 mixed-format test labels. Corrected version 5 accepted all 126 images and reached ball mAP50-95 0.0607, recall 0.1935. The reused test clip makes both follow-ups exploratory. Tracking ID metrics, team transfer and possession agreement with human labels are N/A. Event-data xG is not automatic video xG.")
     section("Rights and provenance", "Kaggle metadata and the embedded Roboflow export give different license labels; underlying video rights remain unclear. Keep images, clips and model weights private pending review. StatsBomb is the event-data source and requires attribution and logo on published analysis. The public code package excludes all raw data and lecture slides.")
     story.append(Paragraph('Sources',styles['Heading2']))
     for url in ['https://www.kaggle.com/datasets/bishoykamel97/football-players-and-ball-detection',
