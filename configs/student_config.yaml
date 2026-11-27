@@ -1,0 +1,26 @@
+video:
+  max_seconds: 120
+  max_width: 960
+  frame_stride: 2
+detector:
+  weights: "yolo11n.pt"
+  confidence: 0.25
+  iou: 0.50
+  image_size: 640
+team:
+  minimum_saturation: 35
+  minimum_color_distance: 35.0
+possession:
+  max_ball_player_distance_fraction: 0.075
+  confirmation_frames: 3
+  missing_ball_grace_frames: 2
+education:
+  image_size: 64
+  batch_size: 16
+  epochs: 8
+  learning_rate: 0.001
+  optimizer: adam
+  dropout: 0.25
+  filters: 16
+  activation: relu
+

@@ -1,0 +1,16 @@
+{
+  "id": "fariskishtah/matchvision-detector-gpu-pilot",
+  "title": "MatchVision Detector GPU Pilot",
+  "code_file": "matchvision_detector_gpu.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "bishoykamel97/football-players-and-ball-detection"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
