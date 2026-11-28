@@ -1,0 +1,460 @@
+"""Local API for real uploads, persistent analysis, review, and exports."""
+from __future__ import annotations
+
+import csv
+from contextlib import asynccontextmanager
+from io import StringIO
+import json
+from pathlib import Path
+import re
+import shutil
+from typing import Literal
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+import joblib
+from pydantic import BaseModel, Field
+import pandas as pd
+
+from .db import DATA_DIR, ROOT, all_rows, connect, enqueue, execute, init_db, new_id, one
+from .settings import CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
+from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    load_settings()
+    yield
+
+
+app = FastAPI(title="MatchVision AI", version="0.2.0", lifespan=lifespan)
+
+
+def require_match(match_id: str) -> dict:
+    match = one("SELECT * FROM matches WHERE id=?", (match_id,))
+    if match is None:
+        raise HTTPException(404, "Match not found")
+    return match
+
+
+def latest_job(match_id: str) -> dict | None:
+    row = one("SELECT * FROM jobs WHERE match_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (match_id,))
+    if row:
+        row["warnings"] = json.loads(row["warnings"])
+        row["params"] = json.loads(row["params"])
+    return row
+
+
+def parse_color(value: str) -> str:
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise HTTPException(422, "Team colors need six-digit hex values")
+    return value.lower()
+
+
+def params_for_match(match: dict, overrides: dict | None = None) -> dict:
+    params = load_settings()["analysis"].copy()
+    params.update(overrides or {})
+    if params["model"] not in MODELS or not MODELS[params["model"]]["path"].is_file():
+        raise HTTPException(422, "Selected model checkpoint is not installed")
+    start = float(params.get("start_seconds", 0))
+    end = float(params.get("end_seconds", min(match["duration"], start + params["max_seconds"])))
+    if not 0 <= start < end <= match["duration"] + 0.01:
+        raise HTTPException(422, "Selected time range is outside the video")
+    if end - start > params["max_seconds"]:
+        raise HTTPException(422, f"Selected range exceeds {params['max_seconds']} seconds")
+    for key in ("image_size", "max_width", "frame_stride", "player_confidence", "ball_confidence",
+                "ball_association_confidence", "possession_distance_fraction", "confirmation_frames",
+                "missing_ball_grace_frames", "team_color_distance"):
+        if key in params and key in (overrides or {}) and params[key] != load_settings()["analysis"][key]:
+            # Individual overrides use the same bounds as the product configuration.
+            validate_analysis(params)
+            break
+    params["start_seconds"], params["end_seconds"] = start, end
+    return params
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok", "database": DATA_DIR.joinpath("matchvision.sqlite3").is_file(),
+            "models": model_status(), "worker_concurrency": 1}
+
+
+@app.get("/api/settings")
+def settings() -> dict:
+    return {"config": load_settings(), "models": model_status()}
+
+
+class SettingsPatch(BaseModel):
+    model: str | None = None
+    image_size: int | None = None
+    max_width: int | None = None
+    frame_stride: int | None = None
+    player_confidence: float | None = None
+    ball_confidence: float | None = None
+    ball_association_confidence: float | None = None
+    max_seconds: int | None = None
+    possession_distance_fraction: float | None = None
+    confirmation_frames: int | None = None
+    missing_ball_grace_frames: int | None = None
+    team_color_distance: float | None = None
+
+
+@app.patch("/api/settings")
+def update_settings(patch: SettingsPatch) -> dict:
+    import yaml
+    data = load_settings()
+    data["analysis"].update(patch.model_dump(exclude_none=True))
+    try:
+        validate_analysis(data["analysis"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not MODELS[data["analysis"]["model"]]["path"].is_file():
+        raise HTTPException(422, "Selected checkpoint is not installed")
+    temporary = CONFIG_PATH.with_suffix(".yaml.tmp")
+    temporary.write_text(yaml.safe_dump(data, sort_keys=False))
+    temporary.replace(CONFIG_PATH)
+    return settings()
+
+
+@app.get("/api/dashboard")
+def dashboard() -> dict:
+    return {"matches": one("SELECT COUNT(*) AS n FROM matches")["n"],
+            "completed": one("SELECT COUNT(DISTINCT match_id) AS n FROM jobs WHERE status='completed'")["n"],
+            "active_jobs": one("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running')")["n"],
+            "video_hours": round((one("SELECT COALESCE(SUM(duration),0) AS total FROM matches")["total"] / 3600), 2),
+            "recent": list_matches(limit=6), "health": health()}
+
+
+def list_matches(search: str = "", limit: int = 100) -> list[dict]:
+    rows = all_rows("SELECT * FROM matches WHERE title LIKE ? OR team_a LIKE ? OR team_b LIKE ? "
+                    "ORDER BY created_at DESC LIMIT ?", (f"%{search}%",) * 3 + (min(limit, 200),))
+    for row in rows:
+        row["job"] = latest_job(row["id"])
+    return rows
+
+
+@app.get("/api/matches")
+def matches(search: str = "") -> list[dict]:
+    return list_matches(search)
+
+
+@app.post("/api/matches", status_code=201)
+async def upload_match(file: UploadFile = File(...), title: str = Form(...),
+                       team_a: str = Form("Team A"), team_b: str = Form("Team B"),
+                       color_a: str = Form("#d74a52"), color_b: str = Form("#e6e9ed"),
+                       match_date: str | None = Form(None),
+                       match_type: str = Form("unknown")) -> dict:
+    if not title.strip() or len(title) > 120 or len(team_a) > 80 or len(team_b) > 80:
+        raise HTTPException(422, "Match and team names must be concise")
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(422, "Supported formats: MP4, MOV, MKV, WEBM")
+    color_a, color_b = parse_color(color_a), parse_color(color_b)
+    if match_type not in ("eleven_a_side", "small_sided", "training", "unknown"):
+        raise HTTPException(422, "Invalid match type")
+    match_id = new_id()
+    upload_dir = DATA_DIR / "matches" / match_id
+    upload_dir.mkdir(parents=True, exist_ok=False)
+    path = upload_dir / f"upload{suffix}"
+    size = 0
+    try:
+        check_storage(DATA_DIR, 0)
+        with path.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise VideoError("Video exceeds the 2 GiB local upload limit")
+                output.write(chunk)
+        check_storage(DATA_DIR, size)
+        info = probe_video(path)
+        with connect() as db:
+            db.execute("INSERT INTO matches(id,title,team_a,team_b,color_a,color_b,match_date,match_type,"
+                       "original_path,file_name,file_bytes,duration,width,height,fps) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (match_id, title.strip(), team_a.strip() or "Team A", team_b.strip() or "Team B",
+                        color_a, color_b, match_date, match_type, str(path), Path(file.filename or "video").name,
+                        size, info["duration"], info["width"], info["height"], info["fps"]))
+    except (VideoError, OSError) as exc:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        await file.close()
+    return {"match": require_match(match_id), "video": info}
+
+
+class MatchPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    team_a: str | None = Field(default=None, min_length=1, max_length=80)
+    team_b: str | None = Field(default=None, min_length=1, max_length=80)
+    color_a: str | None = None
+    color_b: str | None = None
+    match_date: str | None = None
+    match_type: Literal["eleven_a_side", "small_sided", "training", "unknown"] | None = None
+
+
+@app.patch("/api/matches/{match_id}")
+def update_match(match_id: str, patch: MatchPatch) -> dict:
+    require_match(match_id)
+    data = patch.model_dump(exclude_unset=True)
+    if not data:
+        return require_match(match_id)
+    for key in ("color_a", "color_b"):
+        if key in data:
+            data[key] = parse_color(data[key])
+    with connect() as db:
+        for field, value in data.items():
+            db.execute(f"UPDATE matches SET {field}=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (value, match_id))
+    return require_match(match_id)
+
+
+@app.delete("/api/matches/{match_id}", status_code=204)
+def delete_match(match_id: str) -> Response:
+    require_match(match_id)
+    active = one("SELECT id FROM jobs WHERE match_id=? AND status IN ('queued','running')", (match_id,))
+    if active:
+        raise HTTPException(409, "Cancel active analysis before deleting this match")
+    with connect() as db:
+        db.execute("DELETE FROM matches WHERE id=?", (match_id,))
+    shutil.rmtree(DATA_DIR / "matches" / match_id, ignore_errors=True)
+    return Response(status_code=204)
+
+
+@app.get("/api/matches/{match_id}")
+def match_detail(match_id: str) -> dict:
+    match = require_match(match_id)
+    match["job"] = latest_job(match_id)
+    match["events"] = all_rows("SELECT * FROM events WHERE match_id=? ORDER BY time_seconds", (match_id,))
+    return match
+
+
+class AnalyzeRequest(BaseModel):
+    model: str | None = None
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    image_size: int | None = None
+    max_width: int | None = None
+    frame_stride: int | None = None
+    player_confidence: float | None = None
+    ball_confidence: float | None = None
+    ball_association_confidence: float | None = None
+    possession_distance_fraction: float | None = None
+    confirmation_frames: int | None = None
+    missing_ball_grace_frames: int | None = None
+    team_color_distance: float | None = None
+
+
+@app.post("/api/matches/{match_id}/analyze", status_code=202)
+def start_analysis(match_id: str, request: AnalyzeRequest) -> dict:
+    match = require_match(match_id)
+    active = one("SELECT id FROM jobs WHERE match_id=? AND status IN ('queued','running')", (match_id,))
+    if active:
+        raise HTTPException(409, "An analysis is already queued or running")
+    overrides = request.model_dump(exclude_none=True)
+    params = params_for_match(match, overrides)
+    job_id = enqueue(match_id, params)
+    return {"job_id": job_id, "status": "queued", "params": params}
+
+
+@app.get("/api/jobs/{job_id}")
+def job_detail(job_id: str) -> dict:
+    row = one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not row:
+        raise HTTPException(404, "Job not found")
+    row["warnings"] = json.loads(row["warnings"])
+    row["params"] = json.loads(row["params"])
+    return row
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict:
+    job = job_detail(job_id)
+    if job["status"] == "queued":
+        execute("UPDATE jobs SET status='cancelled', stage='cancelled', finished_at=CURRENT_TIMESTAMP WHERE id=?", (job_id,))
+    elif job["status"] == "running":
+        execute("UPDATE jobs SET cancel_requested=1, stage='cancelling' WHERE id=?", (job_id,))
+    return job_detail(job_id)
+
+
+@app.post("/api/jobs/{job_id}/retry", status_code=202)
+def retry_job(job_id: str) -> dict:
+    job = job_detail(job_id)
+    if job["status"] not in ("failed", "cancelled"):
+        raise HTTPException(409, "Only failed or cancelled jobs can be retried")
+    active = one("SELECT id FROM jobs WHERE match_id=? AND status IN ('queued','running')", (job["match_id"],))
+    if active:
+        raise HTTPException(409, "Another analysis is active")
+    new_job = enqueue(job["match_id"], job["params"])
+    return {"job_id": new_job, "status": "queued"}
+
+
+def _corrected_frames(match_id: str) -> list[dict]:
+    latest = one("SELECT id FROM jobs WHERE match_id=? AND status='completed' "
+                 "ORDER BY finished_at DESC, rowid DESC LIMIT 1", (match_id,))
+    if not latest:
+        return []
+    rows = all_rows("SELECT frame_number,time_seconds,ball_status,ball_x,ball_y,ball_confidence,"
+                    "possession,possession_reason,players_json FROM analysis_frames WHERE job_id=? "
+                    "ORDER BY frame_number", (latest["id"],))
+    corrections = all_rows("SELECT new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' "
+                           "ORDER BY created_at, rowid", (match_id,))
+    overrides = [json.loads(item["new_value"]) for item in corrections]
+    for row in rows:
+        row["players"] = json.loads(row.pop("players_json"))
+        row["original_possession"] = row["possession"]
+        for override in overrides:
+            if override["start"] <= row["time_seconds"] <= override["end"]:
+                row["possession"] = override["team"]
+                row["possession_reason"] = "manual_review"
+    return rows
+
+
+@app.get("/api/matches/{match_id}/analysis")
+def match_analysis(match_id: str) -> dict:
+    match = require_match(match_id)
+    frames = _corrected_frames(match_id)
+    counts = {key: sum(row["possession"] == key for row in frames)
+              for key in ("A", "B", "contested", "unknown")}
+    events = all_rows("SELECT * FROM events WHERE match_id=? ORDER BY time_seconds", (match_id,))
+    xg = {key: (round(sum(e["xg"] or 0 for e in events if e["kind"] == "shot" and e["team"] == key), 3)
+                if any(e["xg"] is not None for e in events if e["kind"] == "shot" and e["team"] == key) else None)
+          for key in ("A", "B")}
+    return {"match": match, "job": latest_job(match_id), "frames": frames,
+            "summary": {"frames": len(frames), "possession_counts": counts,
+                        "possession_share_all_frames": {key: value / len(frames) if frames else None
+                                                        for key, value in counts.items()},
+                        "ball_observed_frames": sum(row["ball_status"] == "observed" for row in frames),
+                        "xg_verified_manual_shots": xg,
+                        "shots_verified": sum(e["kind"] == "shot" for e in events)},
+            "events": events,
+            "limitations": ["Possession is an unvalidated estimate unless manually reviewed",
+                            "xG comes only from manually verified shot locations, not automatic video events"]}
+
+
+class ShotCreate(BaseModel):
+    time_seconds: float = Field(ge=0)
+    team: Literal["A", "B"]
+    x: float = Field(ge=0, le=120)
+    y: float = Field(ge=0, le=80)
+    body_part: str = "Right Foot"
+    technique: str = "Normal"
+
+
+def estimate_xg(shot: ShotCreate) -> float:
+    import math
+    import numpy as np
+    model_path = ROOT / "models/xg/xg_event_model.joblib"
+    if not model_path.is_file():
+        raise HTTPException(503, "Event xG model is not installed")
+    a = np.array([120-shot.x, 36-shot.y])
+    b = np.array([120-shot.x, 44-shot.y])
+    angle = math.atan2(abs(float(np.linalg.det(np.stack([a, b])))), float(np.dot(a, b)))
+    features = pd.DataFrame([{"distance": math.hypot(120-shot.x, 40-shot.y), "angle": angle,
+                              "body_part": shot.body_part, "technique": shot.technique}])
+    model = joblib.load(model_path)
+    return float(model.predict_proba(features)[0, 1])
+
+
+@app.post("/api/matches/{match_id}/shots", status_code=201)
+def create_shot(match_id: str, shot: ShotCreate) -> dict:
+    match = require_match(match_id)
+    if shot.time_seconds > match["duration"]:
+        raise HTTPException(422, "Shot time exceeds video duration")
+    xg = estimate_xg(shot) if match["match_type"] == "eleven_a_side" else None
+    event_id = new_id()
+    execute("INSERT INTO events(id,match_id,time_seconds,kind,team,x,y,body_part,technique,xg,source,status) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (event_id, match_id, shot.time_seconds, "shot", shot.team, shot.x, shot.y,
+             shot.body_part, shot.technique, xg, "manual_video_review",
+             "verified" if xg is not None else "verified_shot_xg_unavailable"))
+    return one("SELECT * FROM events WHERE id=?", (event_id,))
+
+
+@app.patch("/api/events/{event_id}")
+def update_shot(event_id: str, shot: ShotCreate, reason: str = "review correction") -> dict:
+    before = one("SELECT * FROM events WHERE id=? AND kind='shot'", (event_id,))
+    if not before:
+        raise HTTPException(404, "Shot event not found")
+    match = require_match(before["match_id"])
+    xg = estimate_xg(shot) if match["match_type"] == "eleven_a_side" else None
+    new_values = {**shot.model_dump(), "xg": xg,
+                  "status": "verified" if xg is not None else "verified_shot_xg_unavailable"}
+    with connect() as db:
+        for field, value in new_values.items():
+            if before[field] != value:
+                db.execute("INSERT INTO corrections(id,match_id,target_type,target_id,field,previous_value,new_value,reason) "
+                           "VALUES (?,?,?,?,?,?,?,?)",
+                           (new_id(), before["match_id"], "event", event_id, field,
+                            json.dumps(before[field]), json.dumps(value), reason))
+                db.execute(f"UPDATE events SET {field}=? WHERE id=?", (value, event_id))
+    return one("SELECT * FROM events WHERE id=?", (event_id,))
+
+
+class PossessionCorrection(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    team: Literal["A", "B", "contested", "unknown"]
+    reason: str = Field(default="manual review", max_length=300)
+
+
+@app.post("/api/matches/{match_id}/possession-corrections", status_code=201)
+def correct_possession(match_id: str, correction: PossessionCorrection) -> dict:
+    match = require_match(match_id)
+    if correction.end <= correction.start or correction.end > match["duration"]:
+        raise HTTPException(422, "Invalid correction time range")
+    correction_id = new_id()
+    execute("INSERT INTO corrections(id,match_id,target_type,target_id,field,new_value,reason) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (correction_id, match_id, "possession_segment", correction_id, "team",
+             json.dumps({"start": correction.start, "end": correction.end, "team": correction.team}),
+             correction.reason))
+    return {"id": correction_id, **correction.model_dump()}
+
+
+@app.get("/api/matches/{match_id}/corrections")
+def corrections(match_id: str) -> list[dict]:
+    require_match(match_id)
+    return all_rows("SELECT * FROM corrections WHERE match_id=? ORDER BY created_at, rowid", (match_id,))
+
+
+def _safe_artifact(match_id: str, kind: str) -> Path:
+    require_match(match_id)
+    row = one("SELECT path FROM artifacts WHERE match_id=? AND kind=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+              (match_id, kind))
+    if not row:
+        raise HTTPException(404, f"{kind} video is not ready")
+    path = Path(row["path"]).resolve()
+    if not path.is_relative_to(DATA_DIR) or not path.is_file():
+        raise HTTPException(404, "Video artifact is missing")
+    return path
+
+
+@app.get("/api/matches/{match_id}/video/{kind}")
+def video_asset(match_id: str, kind: Literal["original", "annotated"]) -> FileResponse:
+    return FileResponse(_safe_artifact(match_id, kind), media_type="video/mp4")
+
+
+@app.get("/api/matches/{match_id}/export/{kind}")
+def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "annotated.mp4"]):
+    if kind == "annotated.mp4":
+        return FileResponse(_safe_artifact(match_id, "annotated"), media_type="video/mp4",
+                            filename=f"matchvision-{match_id[:8]}.mp4")
+    analysis = match_analysis(match_id)
+    if kind == "json":
+        return JSONResponse(analysis, headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}.json"'})
+    rows = analysis["frames"] if kind == "timeline.csv" else analysis["events"]
+    columns = (["frame_number", "time_seconds", "ball_status", "ball_x", "ball_y", "ball_confidence",
+                "possession", "possession_reason"] if kind == "timeline.csv" else
+               ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status"])
+    output = StringIO()
+    writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(output.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}-{kind}"'})
+
+
+FRONTEND = ROOT / "frontend/dist"
+if FRONTEND.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")

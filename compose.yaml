@@ -1,0 +1,29 @@
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data/product_cpu:/app/data/product
+      - ./models:/app/models:ro
+    environment:
+      MATCHVISION_DATA_DIR: /app/data/product
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    profiles: ["cpu"]
+  worker:
+    build: .
+    command: ["python", "-m", "matchvision.product.worker"]
+    volumes:
+      - ./data/product_cpu:/app/data/product
+      - ./models:/app/models:ro
+    environment:
+      MATCHVISION_DATA_DIR: /app/data/product
+      CUDA_VISIBLE_DEVICES: ""
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles: ["cpu"]

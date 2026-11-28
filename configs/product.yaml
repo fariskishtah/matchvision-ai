@@ -1,0 +1,16 @@
+analysis:
+  model: football_v5
+  image_size: 1280
+  max_width: 1920
+  frame_stride: 2
+  player_confidence: 0.25
+  ball_confidence: 0.05
+  ball_association_confidence: 0.12
+  max_seconds: 300
+  possession_distance_fraction: 0.075
+  confirmation_frames: 2
+  missing_ball_grace_frames: 3
+  team_color_distance: 38
+resources:
+  max_workers: 1
+  max_upload_gib: 2

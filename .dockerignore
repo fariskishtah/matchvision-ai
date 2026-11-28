@@ -1,0 +1,12 @@
+.git
+.venv
+data
+models
+outputs
+output
+tmp
+frontend/node_modules
+frontend/dist
+*.pdf
+*.mp4
+*.pt

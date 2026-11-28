@@ -2,6 +2,16 @@
 
 Advanced Football Match Analysis, Possession Estimation & Expected Goals Intelligence. University Project 05 for Faris Mohamed Kishtah.
 
+## Local MatchVision product
+
+Run `./start_matchvision.sh` from this repository and open [http://127.0.0.1:8765](http://127.0.0.1:8765). Run `./stop_matchvision.sh` to stop it. The launcher checks for `uv`, Node/npm, FFmpeg, curl, and the private football checkpoint, installs locked Python and frontend dependencies, starts the API and one native macOS analysis worker, and waits for a health response. The worker can use Apple MPS; uploads, jobs, videos, reviews, and exports are stored under `data/product/`. Nothing is published.
+
+For a CPU-only container fallback, run `docker compose --profile cpu up --build -d` and open the same URL. Stop it with `docker compose --profile cpu down`. Stop the native instance first because both modes bind port 8765. The container stores its data separately in `data/product_cpu/` because stored file paths differ between macOS and Linux. The CPU image is much slower and may need substantial temporary disk space to build.
+
+The web app supports upload, match metadata, queued analysis, cancellation and retry, original and annotated H.264 video, evidence-backed possession summaries, manual shot and possession review, an audit trail, and MP4/CSV/JSON exports. Its 120 × 80 pitch is for manually reviewed shot locations; it does not imply field calibration. xG is computed from the existing event model **only** for manually verified shots in 11 versus 11 matches. Other formats retain reviewed shots with xG unavailable. Automatic shot detection, pitch calibration, xT, xA, passing networks, and validated player identity are not implemented. Ball candidates and possession from the detector are unvalidated and may be wrong on different cameras or kits. See `docs/PRODUCT_STATUS.md` for measured video runs and troubleshooting.
+
+The earlier Streamlit app, training code, reports, and checkpoints remain available below as research history.
+
 ## Current verified scope
 
 The code contains a real YOLO/ByteTrack baseline for COCO `person` and `sports ball`, plus a private football-specific fine-tuned checkpoint when available. It also implements color-based A/B jersey grouping and a possession state machine that exposes unknown frames. A separate match-disjoint StatsBomb event-data xG trainer and an educational PyTorch CNN demonstrate course concepts. Football-specific detector training was completed on Kaggle, but ball performance and possession accuracy remain inadequate for a validated academic core; see `docs/PROJECT_STATUS.md`.
