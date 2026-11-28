@@ -50,6 +50,14 @@ def test_probe_rejects_non_video(tmp_path) -> None:
         probe_video(bad)
 
 
+def test_evidence_assessment_marks_missing_players_insufficient() -> None:
+    frames = [{"ball_status": "observed", "players": []} for _ in range(10)]
+    result = api.evidence_assessment(frames, {"unknown": 10})
+    assert result["level"] == "insufficient"
+    assert result["coverage"]["people_frames"] == 0
+    assert result["coverage"]["ball_candidate_frames"] == 1
+
+
 def test_upload_job_review_export_and_delete(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(db, "DATA_DIR", tmp_path / "product")
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "product" / "test.sqlite3")

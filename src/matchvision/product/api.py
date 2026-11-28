@@ -310,6 +310,34 @@ def _corrected_frames(match_id: str) -> list[dict]:
     return rows
 
 
+def evidence_assessment(frames: list[dict], counts: dict[str, int]) -> dict:
+    """Report evidence coverage, not a model accuracy estimate."""
+    if not frames:
+        return {"level": "pending", "reasons": ["No completed frame analysis yet"]}
+    total = len(frames)
+    ball = sum(row["ball_status"] == "observed" for row in frames)
+    people = sum(bool(row["players"]) for row in frames)
+    assigned = sum(any(player.get("team") in ("A", "B") for player in row["players"])
+                   for row in frames)
+    reasons = []
+    if people / total < .2:
+        reasons.append("Players were detected in fewer than 20% of sampled frames")
+    if ball / total < .2:
+        reasons.append("A ball candidate was observed in fewer than 20% of sampled frames")
+    if assigned / total < .2:
+        reasons.append("Team-assigned players appear in fewer than 20% of sampled frames")
+    if counts["unknown"] / total > .8:
+        reasons.append("More than 80% of sampled possession remains unknown")
+    level = "insufficient" if reasons else "review_required"
+    if not reasons:
+        reasons.append("Coverage is sufficient for manual review; detection accuracy is not validated")
+    return {"level": level, "reasons": reasons,
+            "coverage": {"ball_candidate_frames": round(ball / total, 3),
+                         "people_frames": round(people / total, 3),
+                         "team_assigned_frames": round(assigned / total, 3),
+                         "unknown_possession_frames": round(counts["unknown"] / total, 3)}}
+
+
 @app.get("/api/matches/{match_id}/analysis")
 def match_analysis(match_id: str) -> dict:
     match = require_match(match_id)
@@ -328,6 +356,7 @@ def match_analysis(match_id: str) -> dict:
                         "xg_verified_manual_shots": xg,
                         "shots_verified": sum(e["kind"] == "shot" for e in events)},
             "events": events,
+            "evidence_assessment": evidence_assessment(frames, counts),
             "limitations": ["Possession is an unvalidated estimate unless manually reviewed",
                             "xG comes only from manually verified shot locations, not automatic video events"]}
 

@@ -18,6 +18,8 @@ Three licensed real Mixkit clips were processed end to end. The 8.13-second side
 
 The side-view clip has one human-verified shot near 6.4 seconds. It is a small-sided game, so its event is recorded without xG. The event-data xG model is available for manually reviewed 11 versus 11 shots with reviewed coordinates, but no independent real-footage 11 versus 11 shot-to-xG validation was completed. The tactical map uses only manual shot locations. There is no calibrated player pitch position.
 
+Match Center reports an evidence assessment based on the share of sampled frames containing ball candidates, people, team-assigned players, and unknown possession. It flags low coverage for review. These thresholds do not measure detection correctness or establish football analytics accuracy.
+
 ## Evidence and remaining work
 
 The full workflow was exercised in a real browser: local start, upload, analysis job, annotated video playback, review correction, shot event, and export page. The Python suite checks the API, cancellation/retry, review, exports, video validation, and ball/possession state logic; it does not establish CV accuracy. Independent annotated sequences are still required for ball false positives, player tracking IDF1, team classification, possession state and transition accuracy, and shot precision/recall. Automatic shot detection, calibration, xT/xA, passes, heatmaps, and highlights are unavailable until supported by reliable video evidence.
