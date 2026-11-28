@@ -1,0 +1,21 @@
+{
+  "source": "Mixkit goal play 43499, manually reviewed at half-second snapshots",
+  "video_page": "https://mixkit.co/free-stock-video/goal-play-in-a-semi-professional-soccer-game-43499/",
+  "scope": "Only visually clear ball-control or free-ball snapshots. Ambiguous moments omitted. Small-sided, single clip, one reviewer.",
+  "labels": [
+    {"time_seconds": 0.0, "possession": "A", "reason": "Maroon player near left touchline controls the ball"},
+    {"time_seconds": 0.5, "possession": "A", "reason": "Maroon player dribbles"},
+    {"time_seconds": 1.0, "possession": "A", "reason": "Maroon player carries ball at feet"},
+    {"time_seconds": 1.5, "possession": "unknown", "reason": "Ball travels free between players"},
+    {"time_seconds": 2.0, "possession": "A", "reason": "Maroon receiver controls ball"},
+    {"time_seconds": 2.5, "possession": "A", "reason": "Maroon receiver dribbles"},
+    {"time_seconds": 3.0, "possession": "A", "reason": "Maroon player carries ball"},
+    {"time_seconds": 4.0, "possession": "A", "reason": "Maroon player kicks ball"},
+    {"time_seconds": 4.5, "possession": "unknown", "reason": "Ball rolls free after pass"},
+    {"time_seconds": 6.0, "possession": "A", "reason": "Maroon attacker carries ball toward goal"},
+    {"time_seconds": 6.5, "possession": "A", "reason": "Maroon attacker shoots"},
+    {"time_seconds": 7.0, "possession": "unknown", "reason": "Ball is in flight after shot"},
+    {"time_seconds": 7.5, "possession": "unknown", "reason": "Ball is away from visible player control"},
+    {"time_seconds": 8.0, "possession": "unknown", "reason": "Ball has left the visible controlled play"}
+  ]
+}
