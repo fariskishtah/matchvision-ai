@@ -26,7 +26,7 @@ def _rgb(hex_color: str) -> np.ndarray:
     return np.array([int(value[i:i + 2], 16) for i in (0, 2, 4)], dtype=float)
 
 
-def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray | None:
+def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int], allow_pale: bool = False) -> np.ndarray | None:
     x1, y1, x2, y2 = box
     h, w = frame.shape[:2]
     x1, x2, y1, y2 = max(0, x1), min(w, x2), max(0, y1), min(h, y2)
@@ -38,8 +38,14 @@ def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray
         return None
     pixels = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).reshape(-1, 3)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3)
-    saturated = pixels[hsv[:, 1] >= 35]
-    return np.median(saturated, axis=0) if len(saturated) >= 10 else None
+    if not allow_pale:
+        selected = pixels[hsv[:, 1] >= 35]
+    else:
+        # A pale kit needs a bright-fabric fallback after excluding pitch green.
+        green = (hsv[:, 0] >= 35) & (hsv[:, 0] <= 90) & (hsv[:, 1] >= 45)
+        saturated = pixels[~green & (hsv[:, 1] >= 35)]
+        selected = saturated if len(saturated) >= 10 else pixels[~green & (hsv[:, 2] >= 150)]
+    return np.median(selected, axis=0) if len(selected) >= 10 else None
 
 
 def classify_team(color: np.ndarray | None, colors: dict[str, np.ndarray], gap: float) -> str | None:
@@ -57,20 +63,54 @@ class BallMemory:
         self.observed: deque[tuple[int, float, float]] = deque(maxlen=2)
         self.max_gap = max_gap
 
-    def update(self, frame_index: int, candidate: dict | None) -> dict:
-        if candidate is not None:
-            self.observed.append((frame_index, candidate["x"], candidate["y"]))
-            return {**candidate, "status": "observed"}
+    def update(self, frame_index: int, candidate: dict | list[dict] | None,
+               width: int = 1280, height: int = 720, source: str = "detector") -> dict:
+        candidates = ([candidate] if isinstance(candidate, dict) else candidate) or []
+        prediction = None
+        gap = None
         if len(self.observed) == 2:
             older, latest = self.observed[0], self.observed[1]
             gap = frame_index - latest[0]
             interval = latest[0] - older[0]
-            if 0 < gap <= self.max_gap and interval > 0:
-                vx = (latest[1] - older[1]) / interval
-                vy = (latest[2] - older[2]) / interval
-                return {"x": latest[1] + vx * gap, "y": latest[2] + vy * gap,
-                        "confidence": None, "status": "predicted"}
-        return {"x": None, "y": None, "confidence": None, "status": "unknown"}
+            if interval > 0:
+                speed_limit = math.hypot(width, height) * .02
+                vx = max(-speed_limit, min(speed_limit, (latest[1] - older[1]) / interval))
+                vy = max(-speed_limit, min(speed_limit, (latest[2] - older[2]) / interval))
+                # Velocity becomes unreliable after a missed frame or camera movement.
+                horizon = min(gap, 1.5)
+                prediction = (latest[1] + vx * horizon, latest[2] + vy * horizon)
+        elif self.observed:
+            latest = self.observed[-1]
+            gap = frame_index - latest[0]
+            prediction = (latest[1], latest[2])
+        gate = math.hypot(width, height) * .05 * (1 + .5 * max(0, (gap or 0) - 3))
+        if candidates:
+            viable = candidates
+            if prediction is not None and gap is not None and gap <= max(6, self.max_gap):
+                viable = [item for item in candidates
+                          if math.hypot(item["x"] - prediction[0], item["y"] - prediction[1]) <= gate]
+            elif prediction is not None and gap is not None:
+                viable = [item for item in candidates if item["confidence"] >= .75]
+            if viable:
+                chosen = max(viable, key=lambda item: item["confidence"] -
+                             (.3 * math.hypot(item["x"] - prediction[0], item["y"] - prediction[1]) / gate
+                              if prediction is not None else 0))
+                if chosen["confidence"] >= .12:
+                    self.observed.append((frame_index, chosen["x"], chosen["y"]))
+                    return {**chosen, "status": "observed", "source": source,
+                            "candidate_count": len(candidates), "rejection_reason": None}
+                reason = "candidate_below_association_floor"
+            else:
+                reason = "candidate_outside_motion_gate"
+            return {"x": None, "y": None, "confidence": max(item["confidence"] for item in candidates),
+                    "status": "unreliable_candidate", "source": source,
+                    "candidate_count": len(candidates), "rejection_reason": reason}
+        if prediction is not None and gap is not None and 0 < gap <= self.max_gap:
+            return {"x": prediction[0], "y": prediction[1], "confidence": None,
+                    "status": "predicted", "source": "temporal_extrapolation",
+                    "candidate_count": 0, "rejection_reason": None}
+        return {"x": None, "y": None, "confidence": None, "status": "unknown",
+                "source": None, "candidate_count": 0, "rejection_reason": None}
 
 
 class PossessionState:
@@ -186,7 +226,9 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                     box = tuple(map(int, (x1, y1, x2, y2)))
                     track_id = int(tid)
                     label = names.get(int(class_id), "person")
-                    color = _jersey_rgb(frame, box)
+                    allow_pale = any(min(prototype) > 160 and max(prototype) - min(prototype) < 50
+                                     for prototype in colors.values())
+                    color = _jersey_rgb(frame, box, allow_pale)
                     team = classify_team(color, colors, params["team_color_distance"])
                     votes = team_votes.setdefault(track_id, Counter())
                     if team:
@@ -196,8 +238,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                     players.append({"track_id": track_id, "team": team, "class": label,
                                     "confidence": round(float(confidence), 4), "box": box,
                                     "foot_x": (box[0]+box[2])/2, "foot_y": box[3]})
-            candidate = max(candidates, key=lambda item: item["confidence"], default=None)
-            ball = ball_memory.update(processed, candidate)
+            ball = ball_memory.update(processed, candidates, w, h, model_id)
             if ball["status"] == "observed":
                 ball_observed += 1
             state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])
@@ -222,7 +263,9 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
             writer.write(frame)
             batch.append({"frame_number": source_frame, "time_seconds": round(source_frame/fps, 3),
                           "ball_status": ball["status"], "ball_x": ball["x"], "ball_y": ball["y"],
-                          "ball_confidence": ball["confidence"], "possession": state,
+                          "ball_confidence": ball["confidence"], "ball_source": ball["source"],
+                          "ball_candidate_count": ball["candidate_count"],
+                          "ball_rejection_reason": ball["rejection_reason"], "possession": state,
                           "possession_reason": reason,
                           "players": [{key: value for key, value in p.items() if key not in ("foot_x", "foot_y")}
                                       for p in players]})

@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import cv2
+
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
@@ -65,4 +67,50 @@ def make_browser_video(source: Path, destination: Path) -> Path:
     except (subprocess.SubprocessError, OSError) as exc:
         destination.unlink(missing_ok=True)
         raise VideoError("Could not convert video for browser playback") from exc
+    return destination
+
+
+def render_reviewed_video(source: Path, destination: Path, frames: list[dict]) -> Path:
+    """Replace the raw possession banner with the correction-aware frame state."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(destination.parent).free
+    if free < source.stat().st_size * 3 + MIN_FREE_BYTES:
+        raise VideoError("Not enough free disk space for reviewed video export")
+    capture = cv2.VideoCapture(str(source))
+    fps = capture.get(cv2.CAP_PROP_FPS)
+    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    raw = destination.with_name(destination.stem + "_temporary.mp4")
+    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    if not capture.isOpened() or not writer.isOpened():
+        capture.release()
+        writer.release()
+        raw.unlink(missing_ok=True)
+        raise VideoError("Could not open reviewed video renderer")
+    try:
+        index = 0
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            if index < len(frames):
+                row = frames[index]
+                cv2.rectangle(frame, (0, 0), (min(width, 540), 50), (11, 26, 36), -1)
+                cv2.putText(frame, f"Possession: {row['possession']} | Ball: {row['ball_status']}",
+                            (14, 33), cv2.FONT_HERSHEY_SIMPLEX, .7, (245, 250, 250), 2)
+            writer.write(frame)
+            index += 1
+    finally:
+        capture.release()
+        writer.release()
+    try:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(raw),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+                        "-movflags", "+faststart", str(destination)],
+                       check=True, capture_output=True, timeout=max(60, min(1800, len(frames))))
+    except (OSError, subprocess.SubprocessError) as exc:
+        destination.unlink(missing_ok=True)
+        raise VideoError("Could not encode reviewed video") from exc
+    finally:
+        raw.unlink(missing_ok=True)
     return destination

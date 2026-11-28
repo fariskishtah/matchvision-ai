@@ -49,10 +49,12 @@ def process_job(job: dict) -> None:
         def progress(rows: list[dict], processed: int, total: int) -> None:
             with connect() as db:
                 db.executemany("INSERT INTO analysis_frames(match_id,job_id,frame_number,time_seconds,"
-                               "ball_status,ball_x,ball_y,ball_confidence,possession,possession_reason,players_json) "
-                               "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                               "ball_status,ball_x,ball_y,ball_confidence,ball_source,ball_candidate_count,"
+                               "ball_rejection_reason,possession,possession_reason,players_json) "
+                               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                [(match["id"], job["id"], row["frame_number"], row["time_seconds"],
                                  row["ball_status"], row["ball_x"], row["ball_y"], row["ball_confidence"],
+                                 row["ball_source"], row["ball_candidate_count"], row["ball_rejection_reason"],
                                  row["possession"], row["possession_reason"], json.dumps(row["players"]))
                                 for row in rows])
                 db.execute("UPDATE jobs SET processed_frames=?, total_frames=?, progress=?, stage=? WHERE id=?",

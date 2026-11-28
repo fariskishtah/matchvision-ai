@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import subprocess
+import cv2
+import numpy as np
 
 from fastapi.testclient import TestClient
 import pytest
 
-from matchvision.product.analysis import BallMemory, PossessionState
+from matchvision.product.analysis import BallMemory, PossessionState, _jersey_rgb
 from matchvision.product import api, db
 from matchvision.product.settings import load_settings, validate_analysis
-from matchvision.product.video import VideoError, probe_video
+from matchvision.product.video import VideoError, probe_video, render_reviewed_video
 
 
 def test_ball_states_are_explicit() -> None:
@@ -17,8 +19,31 @@ def test_ball_states_are_explicit() -> None:
     assert memory.update(0, None)["status"] == "unknown"
     assert memory.update(1, {"x": 10, "y": 20, "confidence": .8})["status"] == "observed"
     memory.update(2, {"x": 12, "y": 21, "confidence": .7})
-    assert memory.update(3, None) == {"x": 14.0, "y": 22.0, "confidence": None, "status": "predicted"}
+    predicted = memory.update(3, None)
+    assert (predicted["x"], predicted["y"], predicted["confidence"], predicted["status"]) == (14.0, 22.0, None, "predicted")
+    assert predicted["source"] == "temporal_extrapolation"
     assert memory.update(5, None)["status"] == "unknown"
+
+
+def test_goal_clip_false_ball_location_is_rejected() -> None:
+    """Coordinates are taken from the licensed goal clip around the 6.4 s shot."""
+    memory = BallMemory(max_gap=3)
+    sequence = [(775, 436, .85), (769, 425, .90), (24, 340, .43),
+                (824, 317, .65), (834, 338, .34), (708, 329, .63)]
+    states = [memory.update(i, [{"x": x, "y": y, "confidence": confidence}],
+                            1280, 720, "generic_coco")
+              for i, (x, y, confidence) in enumerate(sequence)]
+    assert states[4]["status"] == "unreliable_candidate"
+    assert states[4]["x"] is None
+    assert states[4]["rejection_reason"] == "candidate_outside_motion_gate"
+    assert states[5]["status"] == "observed" and states[5]["x"] == 708
+
+
+def test_white_jersey_is_retained_against_green_pitch() -> None:
+    frame = np.full((100, 100, 3), (45, 130, 35), dtype=np.uint8)
+    frame[20:60, 35:65] = (230, 232, 235)
+    color = _jersey_rgb(frame, (20, 10, 80, 90), allow_pale=True)
+    assert color is not None and min(color) > 200
 
 
 def test_possession_needs_observed_ball_and_team() -> None:
@@ -50,6 +75,23 @@ def test_probe_rejects_non_video(tmp_path) -> None:
         probe_video(bad)
 
 
+def test_reviewed_video_renders_correction_state(tmp_path) -> None:
+    source = tmp_path / "raw.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=green:s=320x180:r=4", "-t", "1", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", str(source)], check=True, timeout=20)
+    images = []
+    for state in ("A", "B"):
+        destination = tmp_path / f"reviewed_{state}.mp4"
+        render_reviewed_video(source, destination, [{"possession": state, "ball_status": "observed"}] * 4)
+        capture = cv2.VideoCapture(str(destination))
+        ok, frame = capture.read()
+        capture.release()
+        assert ok and frame is not None
+        images.append(frame[:50, :320].copy())
+    assert np.mean(cv2.absdiff(images[0], images[1])) > .1
+
+
 def test_evidence_assessment_marks_missing_players_insufficient() -> None:
     frames = [{"ball_status": "observed", "players": []} for _ in range(10)]
     result = api.evidence_assessment(frames, {"unknown": 10})
@@ -70,6 +112,8 @@ def test_upload_job_review_export_and_delete(tmp_path, monkeypatch) -> None:
                               data={"title": "Fixture", "team_a": "A", "team_b": "B"})
         assert created.status_code == 201, created.text
         match_id = created.json()["match"]["id"]
+        thumbnail = client.get(f"/api/matches/{match_id}/thumbnail")
+        assert thumbnail.status_code == 200 and thumbnail.headers["content-type"] == "image/jpeg"
         job = client.post(f"/api/matches/{match_id}/analyze", json={"end_seconds": 1})
         assert job.status_code == 202, job.text
         job_id = job.json()["job_id"]

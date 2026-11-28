@@ -81,6 +81,12 @@ def init_db() -> None:
         if "match_type" not in columns:
             db.execute("ALTER TABLE matches ADD COLUMN match_type TEXT NOT NULL DEFAULT 'unknown'")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (2)")
+        frame_columns = {row[1] for row in db.execute("PRAGMA table_info(analysis_frames)")}
+        for name, definition in (("ball_source", "TEXT"), ("ball_candidate_count", "INTEGER"),
+                                 ("ball_rejection_reason", "TEXT")):
+            if name not in frame_columns:
+                db.execute(f"ALTER TABLE analysis_frames ADD COLUMN {name} {definition}")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (3)")
 
 
 def one(sql: str, args: tuple = ()) -> dict | None:

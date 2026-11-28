@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import csv
 from contextlib import asynccontextmanager
+import hashlib
 from io import StringIO
 import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -19,7 +21,7 @@ import pandas as pd
 
 from .db import DATA_DIR, ROOT, all_rows, connect, enqueue, execute, init_db, new_id, one
 from .settings import CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
-from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video
+from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video, render_reviewed_video
 
 
 @asynccontextmanager
@@ -229,6 +231,27 @@ def match_detail(match_id: str) -> dict:
     return match
 
 
+@app.get("/api/matches/{match_id}/thumbnail")
+def match_thumbnail(match_id: str) -> FileResponse:
+    match = require_match(match_id)
+    source = Path(match["original_path"]).resolve()
+    if not source.is_relative_to(DATA_DIR) or not source.is_file():
+        raise HTTPException(404, "Source video is missing")
+    destination = DATA_DIR / "matches" / match_id / "thumbnail.jpg"
+    if not destination.is_file():
+        temporary = destination.with_suffix(".jpg.tmp")
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y",
+                            "-ss", str(min(5.0, match["duration"] * .25)), "-i", str(source),
+                            "-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "3", "-f", "image2",
+                            str(temporary)], check=True, capture_output=True, timeout=25)
+            temporary.replace(destination)
+        except (OSError, subprocess.SubprocessError) as exc:
+            temporary.unlink(missing_ok=True)
+            raise HTTPException(500, "Could not extract match thumbnail") from exc
+    return FileResponse(destination, media_type="image/jpeg")
+
+
 class AnalyzeRequest(BaseModel):
     model: str | None = None
     start_seconds: float | None = None
@@ -295,6 +318,7 @@ def _corrected_frames(match_id: str) -> list[dict]:
     if not latest:
         return []
     rows = all_rows("SELECT frame_number,time_seconds,ball_status,ball_x,ball_y,ball_confidence,"
+                    "ball_source,ball_candidate_count,ball_rejection_reason,"
                     "possession,possession_reason,players_json FROM analysis_frames WHERE job_id=? "
                     "ORDER BY frame_number", (latest["id"],))
     corrections = all_rows("SELECT new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' "
@@ -328,7 +352,10 @@ def evidence_assessment(frames: list[dict], counts: dict[str, int]) -> dict:
         reasons.append("Team-assigned players appear in fewer than 20% of sampled frames")
     if counts["unknown"] / total > .8:
         reasons.append("More than 80% of sampled possession remains unknown")
-    level = "insufficient" if reasons else "review_required"
+    level = ("unsupported" if people / total < .01 and total >= 30 else
+             "insufficient" if reasons else "review_required")
+    if level == "unsupported":
+        reasons.insert(0, "This footage has no usable player detections; possession and tactical analysis are unsupported")
     if not reasons:
         reasons.append("Coverage is sufficient for manual review; detection accuracy is not validated")
     return {"level": level, "reasons": reasons,
@@ -345,10 +372,12 @@ def match_analysis(match_id: str) -> dict:
     counts = {key: sum(row["possession"] == key for row in frames)
               for key in ("A", "B", "contested", "unknown")}
     events = all_rows("SELECT * FROM events WHERE match_id=? ORDER BY time_seconds", (match_id,))
+    review_rows = all_rows("SELECT id,new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' ORDER BY created_at,rowid", (match_id,))
+    review_revision = hashlib.sha256(json.dumps(review_rows, sort_keys=True).encode()).hexdigest()[:12]
     xg = {key: (round(sum(e["xg"] or 0 for e in events if e["kind"] == "shot" and e["team"] == key), 3)
                 if any(e["xg"] is not None for e in events if e["kind"] == "shot" and e["team"] == key) else None)
           for key in ("A", "B")}
-    return {"match": match, "job": latest_job(match_id), "frames": frames,
+    return {"match": match, "job": latest_job(match_id), "review_revision": review_revision, "frames": frames,
             "summary": {"frames": len(frames), "possession_counts": counts,
                         "possession_share_all_frames": {key: value / len(frames) if frames else None
                                                         for key, value in counts.items()},
@@ -459,21 +488,47 @@ def _safe_artifact(match_id: str, kind: str) -> Path:
     return path
 
 
+def _reviewed_artifact(match_id: str) -> Path:
+    raw = _safe_artifact(match_id, "annotated")
+    corrections = all_rows("SELECT id,new_value FROM corrections WHERE match_id=? "
+                           "AND target_type='possession_segment' ORDER BY created_at,rowid", (match_id,))
+    if not corrections:
+        return raw
+    key = hashlib.sha256(json.dumps(corrections, sort_keys=True).encode()).hexdigest()[:12]
+    destination = raw.parent / f"reviewed_{key}.mp4"
+    if not destination.is_file():
+        temporary = raw.parent / f".reviewed_{key}_{new_id()}.mp4"
+        try:
+            render_reviewed_video(raw, temporary, _corrected_frames(match_id))
+            temporary.replace(destination)
+        except VideoError as exc:
+            raise HTTPException(507, str(exc)) from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+    return destination
+
+
 @app.get("/api/matches/{match_id}/video/{kind}")
-def video_asset(match_id: str, kind: Literal["original", "annotated"]) -> FileResponse:
-    return FileResponse(_safe_artifact(match_id, kind), media_type="video/mp4")
+def video_asset(match_id: str, kind: Literal["original", "annotated", "raw_annotated"]) -> FileResponse:
+    path = (_reviewed_artifact(match_id) if kind == "annotated" else
+            _safe_artifact(match_id, "annotated" if kind == "raw_annotated" else "original"))
+    return FileResponse(path, media_type="video/mp4")
 
 
 @app.get("/api/matches/{match_id}/export/{kind}")
-def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "annotated.mp4"]):
+def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "annotated.mp4", "raw_annotated.mp4"]):
     if kind == "annotated.mp4":
-        return FileResponse(_safe_artifact(match_id, "annotated"), media_type="video/mp4",
+        return FileResponse(_reviewed_artifact(match_id), media_type="video/mp4",
                             filename=f"matchvision-{match_id[:8]}.mp4")
+    if kind == "raw_annotated.mp4":
+        return FileResponse(_safe_artifact(match_id, "annotated"), media_type="video/mp4",
+                            filename=f"matchvision-{match_id[:8]}-raw.mp4")
     analysis = match_analysis(match_id)
     if kind == "json":
         return JSONResponse(analysis, headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}.json"'})
     rows = analysis["frames"] if kind == "timeline.csv" else analysis["events"]
     columns = (["frame_number", "time_seconds", "ball_status", "ball_x", "ball_y", "ball_confidence",
+                "ball_source", "ball_candidate_count", "ball_rejection_reason", "original_possession",
                 "possession", "possession_reason"] if kind == "timeline.csv" else
                ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status"])
     output = StringIO()
