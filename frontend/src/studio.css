@@ -35,3 +35,6 @@ body{background:radial-gradient(circle at 70% -15%,#183b37 0,transparent 35%),#0
 .studio-section-heading .studio-state.state-unknown { color:#fff; background:#3e5b60; }
 .calibration-layout input[type=range] { accent-color:#78d8a8; }
 .library-filters { margin-bottom:1rem; }
+.shot-candidates { margin-bottom:1rem; }
+.candidate-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.65rem; padding:.7rem 0; border-top:1px solid #385256; }
+.candidate-row small { display:block; color:#a9c5b9; margin-top:.3rem; }

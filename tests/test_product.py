@@ -200,3 +200,48 @@ def test_installed_xg_model_uses_shot_geometry() -> None:
     near = api.estimate_xg(api.ShotCreate(team="A", time_seconds=1, x=112, y=40))
     far = api.estimate_xg(api.ShotCreate(team="A", time_seconds=2, x=82, y=16))
     assert 0 < far < near < 1
+
+
+def test_possession_expires_if_controller_disappears_and_withholds_on_switch() -> None:
+    engine = PossessionState(distance_fraction=.1, confirmation_frames=2, grace_frames=2)
+    team_a = {"team": "A", "track_id": 1, "foot_x": 50, "foot_y": 50}
+    team_b = {"team": "B", "track_id": 2, "foot_x": 50, "foot_y": 50}
+    ball = {"status": "observed", "x": 50, "y": 50, "confidence": .8}
+    engine.update(ball, [team_a], 200, 200, .1)
+    assert engine.update(ball, [team_a], 200, 200, .1)[0] == "A"
+    assert engine.update(ball, [team_b], 200, 200, .1)[0] == "unknown"
+    assert engine.update(ball, [team_b], 200, 200, .1)[0] == "B"
+    assert engine.update({"status": "unknown"}, [], 200, 200, .1)[0] == "unknown"
+
+
+def test_overhead_possession_does_not_skip_an_unclassified_nearer_player() -> None:
+    engine = PossessionState(distance_fraction=.1, confirmation_frames=2, grace_frames=3, overhead=True)
+    players = [{"team": "A", "foot_x": 61, "foot_y": 50}, {"team": None, "foot_x": 53, "foot_y": 50}]
+    ball = {"status": "observed", "x": 50, "y": 50, "confidence": .8}
+    assert engine.update(ball, players, 1280, 720, .1) == ("unknown", "nearest_player_team_unknown")
+
+
+def test_possible_shot_requires_observed_release_and_respects_cuts() -> None:
+    from matchvision.product.shot_detection import shot_candidates
+
+    player = {"team": "A", "track_id": 1, "box": [640, 245, 770, 450]}
+    frames = [
+        {"time_seconds": t, "ball_status": "observed", "ball_confidence": .8,
+         "ball_x": x, "ball_y": y, "players": [player], "possession_reason": "test"}
+        for t, x, y in [(6.0, 780, 428), (6.1, 775, 425), (6.43, 708, 320)]
+    ]
+    assert len(shot_candidates(frames, 1280)) == 1
+    cut = {**frames[2], "original_possession_reason": "camera_cut"}
+    assert shot_candidates(frames[:2] + [cut], 1280) == []
+    predicted = {**frames[2], "ball_status": "predicted"}
+    assert shot_candidates(frames[:2] + [predicted], 1280) == []
+
+
+def test_close_possession_waits_for_second_observation_through_one_predicted_gap() -> None:
+    engine = PossessionState(.075, 2, 2)
+    player = {"team": "A", "track_id": 7, "box": [600, 20, 1000, 550], "foot_x": 800, "foot_y": 550}
+    observed = {"status": "observed", "confidence": .7, "x": 950, "y": 520}
+    predicted = {**observed, "status": "predicted"}
+    assert engine.update(observed, [player], 1280, 720, .12)[0] == "unknown"
+    assert engine.update(predicted, [player], 1280, 720, .12) == ("unknown", "pending_confirmation_through_gap")
+    assert engine.update(observed, [player], 1280, 720, .12)[0] == "A"

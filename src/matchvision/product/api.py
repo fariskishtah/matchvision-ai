@@ -23,6 +23,7 @@ from .db import DATA_DIR, ROOT, all_rows, connect, enqueue, execute, init_db, ne
 from .calibration import fit_pitch, project
 from .settings import ANALYSIS_PROFILES, CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
 from .possession import possession_intervals
+from .shot_detection import shot_candidates
 from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video, render_reviewed_video
 
 
@@ -67,7 +68,7 @@ def params_for_match(match: dict, overrides: dict | None = None) -> dict:
     params.update(overrides or {})
     params["profile"] = profile
     params["device"] = params.get("device", "cpu")
-    params["pipeline_version"] = "2"
+    params["pipeline_version"] = "3"
     if params["model"] not in MODELS or not MODELS[params["model"]]["path"].is_file():
         raise HTTPException(422, "Selected model checkpoint is not installed")
     start = float(params.get("start_seconds", 0))
@@ -260,6 +261,8 @@ def match_thumbnail(match_id: str) -> FileResponse:
 
 
 class AnalyzeRequest(BaseModel):
+    camera_view: Literal["standard", "overhead_sunlit"] | None = None
+    overhead_right_exclusion: float | None = Field(default=None, ge=0, le=.5)
     model: str | None = None
     profile: Literal["quick", "standard", "high_detail", "review_first"] | None = None
     device: Literal["cpu", "mps"] | None = None
@@ -337,6 +340,7 @@ def _corrected_frames(job: dict | None, reviews: list[dict]) -> list[dict]:
     for row in rows:
         row["players"] = json.loads(row.pop("players_json"))
         row["original_possession"] = row["possession"]
+        row["original_possession_reason"] = row["possession_reason"]
         for override in overrides:
             if override["start"] <= row["time_seconds"] <= override["end"]:
                 row["possession"] = override["team"]
@@ -389,6 +393,16 @@ def match_analysis(match_id: str) -> dict:
                                      params.get("frame_stride", 1) / match["fps"])
     seconds = {key: round(sum(interval["duration"] for interval in intervals
                              if interval["state"] == key), 6) for key in counts}
+    overhead = params.get("camera_view") == "overhead_sunlit"
+    analysis_width = min(match["width"], params.get("max_width", match["width"]))
+    candidates = [] if overhead else shot_candidates(frames, analysis_width)
+    for candidate in candidates:
+        for event in events:
+            if (event["kind"] == "shot" and event["team"] == candidate["team"] and
+                    candidate["start"] - .1 <= event["time_seconds"] <= candidate["end"] + .1):
+                candidate["status"] = "matched_reviewed_shot"
+                candidate["reviewed_event_id"] = event["id"]
+                break
     review_revision = hashlib.sha256(json.dumps(review_rows, sort_keys=True).encode()).hexdigest()[:12]
     xg = {key: (round(sum(e["xg"] or 0 for e in events if e["kind"] == "shot" and e["team"] == key), 3)
                 if any(e["xg"] is not None for e in events if e["kind"] == "shot" and e["team"] == key) else None)
@@ -403,6 +417,9 @@ def match_analysis(match_id: str) -> dict:
                         "xg_verified_manual_shots": xg,
                         "shots_verified": sum(e["kind"] == "shot" for e in events)},
             "events": events,
+            "shot_candidates": candidates,
+            "shot_detection_status": ("unsupported_camera" if overhead else
+                                      "review_required" if frames else "no_analysis"),
             "evidence_assessment": evidence_assessment(frames, counts),
             "limitations": ["Possession is an unvalidated estimate unless manually reviewed",
                             "xG comes only from manually verified shot locations, not automatic video events"]}
@@ -489,8 +506,9 @@ def _calibration_result(calibration: PitchCalibration, match: dict, params: dict
 
     players = []
     for player in json.loads(frame["players_json"]):
-        x1, _, x2, y2 = player["box"]
-        point = position((x1 + x2) / 2, y2)
+        x1, y1, x2, y2 = player["box"]
+        ground_y = (y1 + y2) / 2 if player.get("source") == "overhead_shadow" else y2
+        point = position((x1 + x2) / 2, ground_y)
         if point is not None:
             players.append({"track_id": player["track_id"], "team": player["team"], "point": point})
     # A single homography cannot locate an airborne ball on the ground.
@@ -668,7 +686,7 @@ def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.cs
             "frame_number": frame["frame_number"], "time_seconds": frame["time_seconds"], **player,
             **dict(zip(("x1_px", "y1_px", "x2_px", "y2_px"), player["box"])),
         } for frame in analysis["frames"] for player in frame["players"])
-        columns = ["frame_number", "time_seconds", "track_id", "team", "class", "confidence",
+        columns = ["frame_number", "time_seconds", "track_id", "team", "class", "confidence", "source",
                    "x1_px", "y1_px", "x2_px", "y2_px"]
     elif kind == "possession_sequences.csv":
         rows = iter(analysis["possession_intervals"])

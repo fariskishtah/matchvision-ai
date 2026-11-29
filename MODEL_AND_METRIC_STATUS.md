@@ -6,4 +6,6 @@ Ball coverage counts model observations. Possession reports unknown and conteste
 
 The existing StatsBomb model uses distance, angle, body part and technique on manually located 11-a-side video shots. Its saved match-disjoint event-data test has 325 shots, Brier score 0.07876 and ROC-AUC 0.77268. These are archived model results. Cumulative xG includes only shots with supported estimates.
 
-Manual calibration can project the detected feet within the four marked landmarks on one sampled frame after checking a fifth landmark. Automatic shots, automatic xG, cross-frame pitch calibration, heatmaps, passing reconstruction, xT and xA require additional validated inputs.
+Manual calibration can project the detected feet within the four marked landmarks on one sampled frame after checking a fifth landmark. Automatic shot verification, automatic xG, cross-frame pitch calibration, heatmaps, passing reconstruction, xT and xA require additional validated inputs.
+
+The overhead option is intended for near-vertical sunlit grass footage. It uses adjacent elongated shadows and compact body evidence, with a configurable right-side exclusion. For standard footage the possible-shot cue uses observed ball motion near a tracked player; an analyst must still confirm the shot and its inputs. See [camera and event validation](evaluation/camera_events_validation.md).

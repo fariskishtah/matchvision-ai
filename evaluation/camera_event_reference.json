@@ -1,0 +1,13 @@
+{
+  "scope": "Manual development references for two licensed Mixkit clips, one reviewer. Shot timing is a visible contact interval.",
+  "goal_43499": {
+    "shot": [[6.30, 6.48]],
+    "known_non_shot": [[0.0, 1.2], [3.8, 4.2]],
+    "possession_reference": "goal_play_reference.json"
+  },
+  "close_43483": {
+    "shot": [[3.75, 3.84]],
+    "possession": {"84": "A", "88": "A", "90": "A"},
+    "evidence": "Maroon dribbles ahead of Blue and winds up; the ball has left the foot by source frame 92."
+  }
+}

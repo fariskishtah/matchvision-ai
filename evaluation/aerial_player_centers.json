@@ -1,0 +1,12 @@
+{
+  "source": "Mixkit 41372; annotator visually marked bodies, excluding shadows and the bench side",
+  "image_size": [1280, 720],
+  "region": "x < 1024 px (fixed right 20% excluded for this clip)",
+  "tolerance_px": 14,
+  "development_frames": [0, 200, 440],
+  "held_out_frames_same_clip": {
+    "80": [[648,195],[539,251],[376,406],[656,410],[460,454],[475,461],[332,456],[588,464]],
+    "320": [[832,153],[440,223],[672,260],[109,365],[280,350],[385,332],[489,396],[602,405]],
+    "520": [[400,108],[420,117],[688,161],[443,333],[647,315],[182,363],[1004,335],[391,704],[760,712]]
+  }
+}

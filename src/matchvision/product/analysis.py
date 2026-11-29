@@ -13,6 +13,7 @@ import numpy as np
 import yaml
 
 from .settings import MODELS, ROOT
+from .overhead import player_proposals
 
 
 class AnalysisCancelled(Exception):
@@ -131,7 +132,8 @@ class BallMemory:
 
 
 class PossessionState:
-    def __init__(self, distance_fraction: float, confirmation_frames: int, grace_frames: int):
+    def __init__(self, distance_fraction: float, confirmation_frames: int, grace_frames: int,
+                 overhead: bool = False):
         self.distance_fraction = distance_fraction
         self.confirmation_frames = confirmation_frames
         self.grace_frames = grace_frames
@@ -139,37 +141,72 @@ class PossessionState:
         self.candidate = None
         self.count = 0
         self.missing = 0
+        self.overhead = overhead
+        self.controller = None
+        self.pending_controller = None
 
     def update(self, ball: dict, players: list[dict], width: int, height: int,
                min_confidence: float) -> tuple[str, str]:
         if ball["status"] != "observed" or (ball["confidence"] or 0) < min_confidence:
             self.missing += 1
-            if self.current in ("A", "B") and self.missing <= self.grace_frames:
+            controller_visible = any(p.get("track_id") == self.controller and p["team"] == self.current
+                                     for p in players)
+            if (self.current in ("A", "B") and self.missing <= self.grace_frames
+                    and controller_visible and not self.overhead):
                 return self.current, "brief_ball_gap"
+            if (not self.overhead and self.missing == 1 and self.grace_frames > 0
+                    and self.candidate in ("A", "B") and self.pending_controller is not None
+                    and ball["status"] == "predicted"):
+                for player in players:
+                    box = player.get("box")
+                    if player.get("track_id") == self.pending_controller and player["team"] == self.candidate and box:
+                        left, top, right, bottom = box
+                        if (bottom - top >= height * .42 and left <= ball["x"] <= right
+                                and abs(ball["y"] - bottom) < (bottom - top) * .25):
+                            return "unknown", "pending_confirmation_through_gap"
             self.current, self.candidate, self.count = "unknown", None, 0
             return "unknown", "ball_not_confidently_observed"
         self.missing = 0
         maximum = self.distance_fraction * math.hypot(width, height)
-        nearby = sorted(((math.hypot(ball["x"]-p["foot_x"], ball["y"]-p["foot_y"]), p)
-                         for p in players if p["team"] in ("A", "B")), key=lambda pair: pair[0])
+        if self.overhead:
+            maximum = min(maximum, width * .014)
+
+        def distance(player: dict) -> float:
+            horizontal = abs(ball["x"] - player["foot_x"])
+            box = player.get("box")
+            if not self.overhead and box and box[3] - box[1] >= height * .42:
+                # On close-ups the foot can be well to the side of the box center.
+                horizontal = max(0, horizontal - (box[2] - box[0]) * .28)
+            return math.hypot(horizontal, ball["y"] - player["foot_y"])
+
+        nearby = sorted(((distance(p), p)
+                         for p in players if self.overhead or p["team"] in ("A", "B")), key=lambda pair: pair[0])
         nearby = [(distance, player) for distance, player in nearby if distance <= maximum]
         if not nearby:
             self.current, self.candidate, self.count = "unknown", None, 0
             return "unknown", "no_nearby_verified_team"
         observed = nearby[0][1]["team"]
+        if observed is None:
+            self.current, self.candidate, self.count = "unknown", None, 0
+            return "unknown", "nearest_player_team_unknown"
         opponent = next((distance for distance, player in nearby if player["team"] != observed), None)
         if opponent is not None and opponent - nearby[0][0] < maximum * 0.15:
             self.current, self.candidate, self.count = "contested", None, 0
             return "contested", "opposing_players_near_ball"
         if observed == self.current:
+            self.controller = nearby[0][1].get("track_id")
             self.candidate, self.count = None, 0
             return self.current, "near_player"
-        self.count = self.count + 1 if self.candidate == observed else 1
+        next_controller = nearby[0][1].get("track_id")
+        self.count = self.count + 1 if self.candidate == observed and self.pending_controller == next_controller else 1
         self.candidate = observed
+        self.pending_controller = next_controller
         if self.count >= self.confirmation_frames:
+            self.controller = next_controller
             self.current, self.candidate, self.count = observed, None, 0
             return observed, "confirmed_near_player"
-        return self.current, "awaiting_confirmation"
+        self.current = "unknown"
+        return "unknown", "awaiting_confirmation"
 
 
 def scene_signature(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -188,6 +225,7 @@ def is_hard_cut(previous: tuple[np.ndarray, np.ndarray], current: tuple[np.ndarr
 def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tuple[str, str],
                   progress: Callable[[list[dict], int, int], None], cancelled: Callable[[], bool]) -> dict:
     from ultralytics import YOLO
+    from ultralytics.engine.results import Boxes
     from ultralytics.trackers.byte_tracker import BYTETracker
 
     device = params.get("device", "cpu")
@@ -210,6 +248,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     start = float(params.get("start_seconds", 0))
     end = float(params["end_seconds"])
     stride = int(params["frame_stride"])
+    overhead = params.get("camera_view") == "overhead_sunlit"
     start_frame, end_frame = int(start * fps), int(end * fps)
     total = max(1, math.ceil((end_frame - start_frame) / stride))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
@@ -219,10 +258,11 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     writer = None
     ball_memory = BallMemory(params["missing_ball_grace_frames"])
     possession = PossessionState(params["possession_distance_fraction"],
-                                 params["confirmation_frames"], params["missing_ball_grace_frames"])
+                                 params["confirmation_frames"], params["missing_ball_grace_frames"], overhead)
     colors = {"A": _rgb(team_colors[0]), "B": _rgb(team_colors[1])}
     allow_pale = any(min(color) > 160 and max(color) - min(color) < 50 for color in colors.values())
     team_votes: dict[int, Counter] = {}
+    recent_close_kit: dict[int, deque[tuple[int, str | None]]] = {}
     previous_scene = None
     track_offset = 0
     last_track_id = 0
@@ -250,19 +290,23 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 tracker.reset()
                 track_offset = last_track_id
                 team_votes.clear()
+                recent_close_kit.clear()
                 ball_memory = BallMemory(params["missing_ball_grace_frames"])
                 possession = PossessionState(params["possession_distance_fraction"],
-                                             params["confirmation_frames"], params["missing_ball_grace_frames"])
+                                             params["confirmation_frames"], params["missing_ball_grace_frames"], overhead)
             threshold = min(params["player_confidence"], params["ball_confidence"])
             result = model.predict(frame, conf=threshold, imgsz=params["image_size"], device=device, verbose=False)[0]
             players, candidates = [], []
             boxes = result.boxes
+            overhead_players = player_proposals(frame, colors, params.get("overhead_right_exclusion", 0)) if overhead else []
             if boxes is not None:
                 for i in range(len(boxes)):
                     label = names.get(int(boxes.cls[i]), "")
                     confidence = float(boxes.conf[i])
                     box = tuple(map(int, boxes.xyxy[i].tolist()))
-                    if label in ("ball", "sports ball") and confidence >= params["ball_confidence"]:
+                    ball_size = max(box[2] - box[0], box[3] - box[1])
+                    plausible_overhead_ball = not overhead or (ball_size <= w * .009 and (box[0] + box[2]) / 2 < w * (1 - params.get("overhead_right_exclusion", 0)))
+                    if label in ("ball", "sports ball") and confidence >= params["ball_confidence"] and plausible_overhead_ball:
                         candidates.append({"x": (box[0]+box[2])/2, "y": (box[1]+box[3])/2,
                                            "confidence": confidence, "box": box})
                 # ByteTrack handles people only. Its track thresholds would discard many
@@ -271,27 +315,46 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 person_mask = np.array([names.get(int(cls), "") in ("red_team", "white_team", "person")
                                         and float(conf) >= params["player_confidence"]
                                         for cls, conf in zip(cpu_boxes.cls, cpu_boxes.conf)], dtype=bool)
-                for tracked in tracker.update(cpu_boxes[person_mask], frame):
+                tracking_boxes = cpu_boxes[person_mask]
+                if overhead:
+                    data = np.array([item["box"] + [0.8 if item["support"] else 0.55, 0]
+                                     for item in overhead_players], dtype=np.float32).reshape(-1, 6)
+                    tracking_boxes = Boxes(data, (h, w))
+                for tracked in tracker.update(tracking_boxes, frame):
                     x1, y1, x2, y2, tid, confidence, class_id = tracked[:7]
                     box = tuple(map(int, (x1, y1, x2, y2)))
                     track_id = int(tid) + track_offset
                     last_track_id = max(last_track_id, track_id)
-                    label = names.get(int(class_id), "person")
-                    color = _jersey_rgb(frame, box, allow_pale)
-                    team = classify_team(color, colors, params["team_color_distance"])
+                    label = "person" if overhead else names.get(int(class_id), "person")
+                    if overhead:
+                        evidence = overhead_players[int(tracked[7])]
+                        team = evidence["team"]
+                    else:
+                        color = _jersey_rgb(frame, box, allow_pale)
+                        team = classify_team(color, colors, params["team_color_distance"])
                     votes = team_votes.setdefault(track_id, Counter())
                     if team:
                         votes[team] += 1
+                    if not overhead and (box[3] - box[1]) >= h * .42:
+                        recent = recent_close_kit.setdefault(track_id, deque(maxlen=12))
+                        recent.append((processed, team))
+                        limit = fps / stride * .4
+                        visible_teams = [
+                            label for index, label in recent if processed - index <= limit and label is not None
+                        ]
+                        if team is None and len(visible_teams) >= 2 and len(set(visible_teams)) == 1:
+                            team = visible_teams[-1]
                     if votes and votes.most_common(1)[0][1] >= 3:
                         team = votes.most_common(1)[0][0]
                     players.append({"track_id": track_id, "team": team, "class": label,
-                                    "confidence": round(float(confidence), 4), "box": box,
-                                    "foot_x": (box[0]+box[2])/2, "foot_y": box[3]})
+                                    "confidence": None if overhead else round(float(confidence), 4), "box": box,
+                                    "source": "overhead_shadow" if overhead else model_id,
+                                    "foot_x": (box[0]+box[2])/2, "foot_y": (box[1]+box[3])/2 if overhead else box[3]})
             ball = ball_memory.update(processed, candidates, w, h, model_id)
             if ball["status"] == "observed":
                 ball_observed += 1
             state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])
-            if cut and state == "unknown":
+            if cut:
                 reason = "camera_cut"
             counts[state] += 1
             for player in players:
@@ -344,4 +407,5 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
             "possession_counts": dict(counts), "annotated_path": str(final_path),
             "model": model_id, "start_seconds": start, "end_seconds": end,
             "limitations": ["Team colors are estimates until reviewed", "Predicted ball positions are distinct from observed detections",
-                            "Possession has no validated ground truth"]}
+                            "Possession has no validated ground truth"]
+                            + (["Overhead player positions are shadow-supported proposals for sunlit grass footage"] if overhead else [])}
