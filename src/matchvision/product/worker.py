@@ -28,7 +28,13 @@ def process_job(job: dict) -> None:
         db.execute("DELETE FROM analysis_frames WHERE job_id=?", (job["id"],))
     browser_path = DATA_DIR / "matches" / match["id"] / "original.mp4"
     try:
-        make_browser_video(Path(match["original_path"]), browser_path)
+        if not browser_path.is_file():
+            temporary_video = browser_path.with_name("original.preparing.mp4")
+            try:
+                make_browser_video(Path(match["original_path"]), temporary_video)
+                temporary_video.replace(browser_path)
+            finally:
+                temporary_video.unlink(missing_ok=True)
         with connect() as db:
             db.execute("INSERT INTO artifacts(id,match_id,job_id,kind,path) VALUES (?,?,?,?,?)",
                        (new_id(), match["id"], job["id"], "original", str(browser_path)))

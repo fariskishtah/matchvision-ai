@@ -20,7 +20,9 @@ from pydantic import BaseModel, Field
 import pandas as pd
 
 from .db import DATA_DIR, ROOT, all_rows, connect, enqueue, execute, init_db, new_id, one
-from .settings import CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
+from .calibration import fit_pitch, project
+from .settings import ANALYSIS_PROFILES, CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
+from .possession import possession_intervals
 from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video, render_reviewed_video
 
 
@@ -41,8 +43,11 @@ def require_match(match_id: str) -> dict:
     return match
 
 
-def latest_job(match_id: str) -> dict | None:
-    row = one("SELECT * FROM jobs WHERE match_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (match_id,))
+def latest_job(match_id: str, *, completed: bool = False) -> dict | None:
+    status_filter = " AND status='completed'" if completed else ""
+    order = "finished_at" if completed else "created_at"
+    row = one(f"SELECT * FROM jobs WHERE match_id=?{status_filter} ORDER BY {order} DESC, rowid DESC LIMIT 1",
+              (match_id,))
     if row:
         row["warnings"] = json.loads(row["warnings"])
         row["params"] = json.loads(row["params"])
@@ -57,7 +62,12 @@ def parse_color(value: str) -> str:
 
 def params_for_match(match: dict, overrides: dict | None = None) -> dict:
     params = load_settings()["analysis"].copy()
+    profile = (overrides or {}).get("profile", "standard")
+    params.update(ANALYSIS_PROFILES[profile])
     params.update(overrides or {})
+    params["profile"] = profile
+    params["device"] = params.get("device", "cpu")
+    params["pipeline_version"] = "2"
     if params["model"] not in MODELS or not MODELS[params["model"]]["path"].is_file():
         raise HTTPException(422, "Selected model checkpoint is not installed")
     start = float(params.get("start_seconds", 0))
@@ -66,13 +76,10 @@ def params_for_match(match: dict, overrides: dict | None = None) -> dict:
         raise HTTPException(422, "Selected time range is outside the video")
     if end - start > params["max_seconds"]:
         raise HTTPException(422, f"Selected range exceeds {params['max_seconds']} seconds")
-    for key in ("image_size", "max_width", "frame_stride", "player_confidence", "ball_confidence",
-                "ball_association_confidence", "possession_distance_fraction", "confirmation_frames",
-                "missing_ball_grace_frames", "team_color_distance"):
-        if key in params and key in (overrides or {}) and params[key] != load_settings()["analysis"][key]:
-            # Individual overrides use the same bounds as the product configuration.
-            validate_analysis(params)
-            break
+    try:
+        validate_analysis(params)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     params["start_seconds"], params["end_seconds"] = start, end
     return params
 
@@ -254,6 +261,8 @@ def match_thumbnail(match_id: str) -> FileResponse:
 
 class AnalyzeRequest(BaseModel):
     model: str | None = None
+    profile: Literal["quick", "standard", "high_detail", "review_first"] | None = None
+    device: Literal["cpu", "mps"] | None = None
     start_seconds: float | None = None
     end_seconds: float | None = None
     image_size: int | None = None
@@ -312,18 +321,19 @@ def retry_job(job_id: str) -> dict:
     return {"job_id": new_job, "status": "queued"}
 
 
-def _corrected_frames(match_id: str) -> list[dict]:
-    latest = one("SELECT id FROM jobs WHERE match_id=? AND status='completed' "
-                 "ORDER BY finished_at DESC, rowid DESC LIMIT 1", (match_id,))
-    if not latest:
+def _possession_reviews(match_id: str) -> list[dict]:
+    return all_rows("SELECT id,new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' "
+                    "ORDER BY created_at,rowid", (match_id,))
+
+
+def _corrected_frames(job: dict | None, reviews: list[dict]) -> list[dict]:
+    if not job:
         return []
     rows = all_rows("SELECT frame_number,time_seconds,ball_status,ball_x,ball_y,ball_confidence,"
                     "ball_source,ball_candidate_count,ball_rejection_reason,"
                     "possession,possession_reason,players_json FROM analysis_frames WHERE job_id=? "
-                    "ORDER BY frame_number", (latest["id"],))
-    corrections = all_rows("SELECT new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' "
-                           "ORDER BY created_at, rowid", (match_id,))
-    overrides = [json.loads(item["new_value"]) for item in corrections]
+                    "ORDER BY frame_number", (job["id"],))
+    overrides = [json.loads(item["new_value"]) for item in reviews]
     for row in rows:
         row["players"] = json.loads(row.pop("players_json"))
         row["original_possession"] = row["possession"]
@@ -368,17 +378,25 @@ def evidence_assessment(frames: list[dict], counts: dict[str, int]) -> dict:
 @app.get("/api/matches/{match_id}/analysis")
 def match_analysis(match_id: str) -> dict:
     match = require_match(match_id)
-    frames = _corrected_frames(match_id)
+    run = latest_job(match_id, completed=True)
+    review_rows = _possession_reviews(match_id)
+    frames = _corrected_frames(run, review_rows)
     counts = {key: sum(row["possession"] == key for row in frames)
               for key in ("A", "B", "contested", "unknown")}
     events = all_rows("SELECT * FROM events WHERE match_id=? ORDER BY time_seconds", (match_id,))
-    review_rows = all_rows("SELECT id,new_value FROM corrections WHERE match_id=? AND target_type='possession_segment' ORDER BY created_at,rowid", (match_id,))
+    params = run["params"] if run else {}
+    intervals = possession_intervals(frames, params.get("end_seconds", match["duration"]),
+                                     params.get("frame_stride", 1) / match["fps"])
+    seconds = {key: round(sum(interval["duration"] for interval in intervals
+                             if interval["state"] == key), 6) for key in counts}
     review_revision = hashlib.sha256(json.dumps(review_rows, sort_keys=True).encode()).hexdigest()[:12]
     xg = {key: (round(sum(e["xg"] or 0 for e in events if e["kind"] == "shot" and e["team"] == key), 3)
                 if any(e["xg"] is not None for e in events if e["kind"] == "shot" and e["team"] == key) else None)
           for key in ("A", "B")}
-    return {"match": match, "job": latest_job(match_id), "review_revision": review_revision, "frames": frames,
+    return {"match": match, "job": latest_job(match_id), "analysis_run": run,
+            "review_revision": review_revision, "frames": frames, "possession_intervals": intervals,
             "summary": {"frames": len(frames), "possession_counts": counts,
+                        "possession_seconds": seconds, "analyzed_seconds": round(sum(seconds.values()), 6),
                         "possession_share_all_frames": {key: value / len(frames) if frames else None
                                                         for key, value in counts.items()},
                         "ball_observed_frames": sum(row["ball_status"] == "observed" for row in frames),
@@ -395,8 +413,117 @@ class ShotCreate(BaseModel):
     team: Literal["A", "B"]
     x: float = Field(ge=0, le=120)
     y: float = Field(ge=0, le=80)
-    body_part: str = "Right Foot"
-    technique: str = "Normal"
+    body_part: Literal["Right Foot", "Left Foot", "Head", "Other"] = "Right Foot"
+    technique: Literal["Normal", "Volley", "Half Volley", "Lob", "Backheel", "Diving Header", "Overhead Kick"] = "Normal"
+
+
+class PitchLandmark(BaseModel):
+    image_x: float = Field(ge=0, le=1)
+    image_y: float = Field(ge=0, le=1)
+    pitch_x: float = Field(ge=0, le=120)
+    pitch_y: float = Field(ge=0, le=90)
+
+
+class PitchCalibration(BaseModel):
+    length: float = Field(gt=0, le=120)
+    width: float = Field(gt=0, le=90)
+    landmarks: list[PitchLandmark] = Field(min_length=5, max_length=5)
+
+
+def _calibration_frame(match_id: str, job_id: str, frame_number: int) -> tuple[dict, dict, dict]:
+    match = require_match(match_id)
+    run = one("SELECT params FROM jobs WHERE id=? AND match_id=? AND status='completed'", (job_id, match_id))
+    frame = one("SELECT * FROM analysis_frames WHERE job_id=? AND frame_number=?", (job_id, frame_number)) if run else None
+    if frame is None or run is None:
+        raise HTTPException(404, "Sampled frame not found in this completed analysis")
+    return match, json.loads(run["params"]), frame
+
+
+@app.get("/api/matches/{match_id}/runs/{job_id}/frames/{frame_number}.jpg")
+def sampled_frame_image(match_id: str, job_id: str, frame_number: int) -> Response:
+    import cv2
+    match, _, _ = _calibration_frame(match_id, job_id, frame_number)
+    source = Path(match["original_path"]).resolve()
+    if not source.is_relative_to(DATA_DIR) or not source.is_file():
+        raise HTTPException(404, "Source video is missing")
+    capture = cv2.VideoCapture(str(source))
+    try:
+        capture.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
+        ok, image = capture.read()
+    finally:
+        capture.release()
+    if not ok:
+        raise HTTPException(422, "The sampled frame could not be decoded")
+    height, width = image.shape[:2]
+    if width > 1280:
+        image = cv2.resize(image, (1280, round(height * 1280 / width)), interpolation=cv2.INTER_AREA)
+    encoded, jpg = cv2.imencode(".jpg", image)
+    if not encoded:
+        raise HTTPException(500, "Frame preview could not be encoded")
+    return Response(jpg.tobytes(), media_type="image/jpeg")
+
+
+def _calibration_result(calibration: PitchCalibration, match: dict, params: dict, frame: dict) -> dict:
+    import cv2
+    import numpy as np
+    image = [[item.image_x, item.image_y] for item in calibration.landmarks]
+    pitch = [[item.pitch_x, item.pitch_y] for item in calibration.landmarks]
+    if any(x > calibration.length or y > calibration.width for x, y in pitch):
+        raise HTTPException(422, "Each landmark must lie within the measured pitch")
+    try:
+        matrix, error = fit_pitch(image, pitch)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    hull = cv2.convexHull(np.asarray(image[:4], dtype=np.float32))
+    scale = min(1, params.get("max_width", match["width"]) / match["width"])
+    width, height = round(match["width"] * scale), round(match["height"] * scale)
+
+    def position(x: float, y: float) -> tuple[float, float] | None:
+        normalized = (x / width, y / height)
+        if cv2.pointPolygonTest(hull, normalized, False) < 0:
+            return None
+        result = project(matrix, normalized)
+        if result is None or not (0 <= result[0] <= calibration.length and 0 <= result[1] <= calibration.width):
+            return None
+        return result
+
+    players = []
+    for player in json.loads(frame["players_json"]):
+        x1, _, x2, y2 = player["box"]
+        point = position((x1 + x2) / 2, y2)
+        if point is not None:
+            players.append({"track_id": player["track_id"], "team": player["team"], "point": point})
+    # A single homography cannot locate an airborne ball on the ground.
+    return {"calibration": calibration.model_dump(), "check_error_m": round(error, 3),
+            "frame_number": frame["frame_number"], "time_seconds": frame["time_seconds"],
+            "players": players, "coordinate_space": "pitch_meters", "source": "manual_frame_landmarks"}
+
+
+@app.get("/api/matches/{match_id}/runs/{job_id}/frames/{frame_number}/calibration")
+def get_calibration(match_id: str, job_id: str, frame_number: int) -> dict | None:
+    match, params, frame = _calibration_frame(match_id, job_id, frame_number)
+    row = one("SELECT landmarks FROM pitch_calibrations WHERE job_id=? AND frame_number=?", (job_id, frame_number))
+    return _calibration_result(PitchCalibration.model_validate_json(row["landmarks"]), match, params, frame) if row else None
+
+
+@app.put("/api/matches/{match_id}/runs/{job_id}/frames/{frame_number}/calibration")
+def save_calibration(match_id: str, job_id: str, frame_number: int, calibration: PitchCalibration) -> dict:
+    match, params, frame = _calibration_frame(match_id, job_id, frame_number)
+    result = _calibration_result(calibration, match, params, frame)
+    serialized = calibration.model_dump_json()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute("SELECT landmarks FROM pitch_calibrations WHERE job_id=? AND frame_number=?",
+                              (job_id, frame_number)).fetchone()
+        if previous is None or previous["landmarks"] != serialized:
+            db.execute("INSERT INTO corrections(id,match_id,target_type,target_id,field,previous_value,new_value,reason) "
+                       "VALUES (?,?,?,?,?,?,?,?)",
+                       (new_id(), match_id, "pitch_calibration", f"{job_id}:{frame_number}", "landmarks",
+                        previous["landmarks"] if previous else None, serialized, "Manual frame calibration"))
+            db.execute("INSERT INTO pitch_calibrations(job_id,frame_number,landmarks) VALUES (?,?,?) "
+                       "ON CONFLICT(job_id,frame_number) DO UPDATE SET landmarks=excluded.landmarks",
+                       (job_id, frame_number, serialized))
+    return result
 
 
 def estimate_xg(shot: ShotCreate) -> float:
@@ -435,6 +562,8 @@ def update_shot(event_id: str, shot: ShotCreate, reason: str = "review correctio
     if not before:
         raise HTTPException(404, "Shot event not found")
     match = require_match(before["match_id"])
+    if shot.time_seconds > match["duration"]:
+        raise HTTPException(422, "Shot time exceeds video duration")
     xg = estimate_xg(shot) if match["match_type"] == "eleven_a_side" else None
     new_values = {**shot.model_dump(), "xg": xg,
                   "status": "verified" if xg is not None else "verified_shot_xg_unavailable"}
@@ -476,10 +605,10 @@ def corrections(match_id: str) -> list[dict]:
     return all_rows("SELECT * FROM corrections WHERE match_id=? ORDER BY created_at, rowid", (match_id,))
 
 
-def _safe_artifact(match_id: str, kind: str) -> Path:
+def _safe_artifact(match_id: str, kind: str, job_id: str | None = None) -> Path:
     require_match(match_id)
-    row = one("SELECT path FROM artifacts WHERE match_id=? AND kind=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-              (match_id, kind))
+    row = one("SELECT path FROM artifacts WHERE match_id=? AND kind=? AND (? IS NULL OR job_id=?) "
+              "ORDER BY created_at DESC, rowid DESC LIMIT 1", (match_id, kind, job_id, job_id))
     if not row:
         raise HTTPException(404, f"{kind} video is not ready")
     path = Path(row["path"]).resolve()
@@ -489,9 +618,11 @@ def _safe_artifact(match_id: str, kind: str) -> Path:
 
 
 def _reviewed_artifact(match_id: str) -> Path:
-    raw = _safe_artifact(match_id, "annotated")
-    corrections = all_rows("SELECT id,new_value FROM corrections WHERE match_id=? "
-                           "AND target_type='possession_segment' ORDER BY created_at,rowid", (match_id,))
+    run = latest_job(match_id, completed=True)
+    if not run:
+        raise HTTPException(404, "Annotated video is not ready")
+    raw = _safe_artifact(match_id, "annotated", run["id"])
+    corrections = _possession_reviews(match_id)
     if not corrections:
         return raw
     key = hashlib.sha256(json.dumps(corrections, sort_keys=True).encode()).hexdigest()[:12]
@@ -499,7 +630,7 @@ def _reviewed_artifact(match_id: str) -> Path:
     if not destination.is_file():
         temporary = raw.parent / f".reviewed_{key}_{new_id()}.mp4"
         try:
-            render_reviewed_video(raw, temporary, _corrected_frames(match_id))
+            render_reviewed_video(raw, temporary, _corrected_frames(run, corrections))
             temporary.replace(destination)
         except VideoError as exc:
             raise HTTPException(507, str(exc)) from exc
@@ -516,7 +647,8 @@ def video_asset(match_id: str, kind: Literal["original", "annotated", "raw_annot
 
 
 @app.get("/api/matches/{match_id}/export/{kind}")
-def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "annotated.mp4", "raw_annotated.mp4"]):
+def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "player_tracks.csv",
+                                             "possession_sequences.csv", "annotated.mp4", "raw_annotated.mp4"]):
     if kind == "annotated.mp4":
         return FileResponse(_reviewed_artifact(match_id), media_type="video/mp4",
                             filename=f"matchvision-{match_id[:8]}.mp4")
@@ -526,17 +658,69 @@ def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.cs
     analysis = match_analysis(match_id)
     if kind == "json":
         return JSONResponse(analysis, headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}.json"'})
-    rows = analysis["frames"] if kind == "timeline.csv" else analysis["events"]
-    columns = (["frame_number", "time_seconds", "ball_status", "ball_x", "ball_y", "ball_confidence",
-                "ball_source", "ball_candidate_count", "ball_rejection_reason", "original_possession",
-                "possession", "possession_reason"] if kind == "timeline.csv" else
-               ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status"])
+    if kind == "timeline.csv":
+        rows = iter(analysis["frames"])
+        columns = ["frame_number", "time_seconds", "ball_status", "ball_x", "ball_y", "ball_confidence",
+                   "ball_source", "ball_candidate_count", "ball_rejection_reason", "original_possession",
+                   "possession", "possession_reason"]
+    elif kind == "player_tracks.csv":
+        rows = ({
+            "frame_number": frame["frame_number"], "time_seconds": frame["time_seconds"], **player,
+            **dict(zip(("x1_px", "y1_px", "x2_px", "y2_px"), player["box"])),
+        } for frame in analysis["frames"] for player in frame["players"])
+        columns = ["frame_number", "time_seconds", "track_id", "team", "class", "confidence",
+                   "x1_px", "y1_px", "x2_px", "y2_px"]
+    elif kind == "possession_sequences.csv":
+        rows = iter(analysis["possession_intervals"])
+        columns = ["start", "end", "duration", "state", "reviewed", "frames"]
+    else:
+        rows = iter(analysis["events"])
+        columns = ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status"]
+    run = analysis["analysis_run"]
+    metadata = {"analysis_job_id": run["id"] if run else None, "review_revision": analysis["review_revision"]}
     output = StringIO()
-    writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer = csv.DictWriter(output, fieldnames=columns + list(metadata), extrasaction="ignore")
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows({**row, **metadata} for row in rows)
     return Response(output.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}-{kind}"'})
+
+
+@app.get("/api/matches/{match_id}/highlights/{event_id}.mp4")
+def export_shot_highlight(match_id: str, event_id: str, padding: float = 2) -> FileResponse:
+    match = require_match(match_id)
+    if not 0.25 <= padding <= 10:
+        raise HTTPException(422, "Choose between 0.25 and 10 seconds of padding")
+    event = one("SELECT id,time_seconds FROM events WHERE match_id=? AND id=? AND kind='shot' "
+                "AND status IN ('verified','verified_shot_xg_unavailable')", (match_id, event_id))
+    if not event:
+        raise HTTPException(404, "Reviewed shot not found")
+    source = Path(match["original_path"]).resolve()
+    if not source.is_relative_to(DATA_DIR) or not source.is_file():
+        raise HTTPException(404, "Source video is missing")
+    start = max(0, event["time_seconds"] - padding)
+    end = min(match["duration"], event["time_seconds"] + padding)
+    identity = f"{event_id}:{start:.6f}:{end:.6f}"
+    key = hashlib.sha256(identity.encode()).hexdigest()[:16]
+    destination = source.parent / f"highlight_{key}.mp4"
+    if not destination.is_file():
+        temporary = source.parent / f".highlight_{new_id()}.mp4"
+        try:
+            check_storage(source.parent, min(source.stat().st_size, 256 * 1024**2))
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.6f}",
+                            "-i", str(source), "-t", f"{end-start:.6f}", "-map", "0:v:0",
+                            "-map", "0:a?", "-vf", "scale='min(1280,iw)':-2",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                            "-c:a", "aac", "-movflags", "+faststart", str(temporary)],
+                           check=True, capture_output=True, timeout=60)
+            temporary.replace(destination)
+        except VideoError as exc:
+            raise HTTPException(507, str(exc)) from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(500, "Could not render the shot highlight") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+    return FileResponse(destination, media_type="video/mp4", filename=f"shot-{event_id[:8]}.mp4")
 
 
 FRONTEND = ROOT / "frontend/dist"

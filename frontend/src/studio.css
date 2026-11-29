@@ -9,3 +9,29 @@ body{background:radial-gradient(circle at 70% -15%,#183b37 0,transparent 35%),#0
 .shot-review-video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#020909;border:1px solid #35504e;border-radius:9px;margin:15px 0}
 
 .calibration-steps{margin-top:22px;color:#afc9c0;font-size:12px;line-height:1.7}.calibration-steps strong{color:#e9f6ee}.calibration-steps ol{padding-left:20px;margin:8px 0 0}
+
+.studio-options { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem 1.25rem; color:#c4d8d4; font-size:.84rem; }
+.studio-options label { display:inline-flex; gap:.45rem; align-items:center; }
+.studio-options select { min-height:36px; color:#edf6f1; background:#122229; border:1px solid #39605a; border-radius:6px; padding:0 .45rem; }
+.studio-timeline-bar button[aria-current=true] { box-shadow:inset 0 -4px white; }
+.xg-summary { display:flex; flex-wrap:wrap; gap:1.5rem; margin-top:1rem; }
+.xg-summary div { display:grid; gap:.25rem; }
+.xg-summary strong { color:#c8eed1; font-size:1.2rem; }
+.calibration-layout { align-items:start; }
+.calibration-image { position:relative; margin-top:1rem; }
+.calibration-image img { display:block; width:100%; cursor:crosshair; border-radius:6px; }
+.calibration-image b { position:absolute; pointer-events:none; transform:translate(-50%,-50%); display:grid; place-items:center; width:23px; height:23px; border-radius:50%; background:#baf2c1; color:#132422; }
+.calibration-pitch { display:block; width:100%; background:#0b171a; border-radius:7px; }
+.event-list .shot-entry { flex-wrap:wrap; }
+.event-list .shot-entry .btn { min-height:32px; padding:.3rem .6rem; }
+.comparison-panel { margin-top:1.5rem; }
+.comparison-item { min-width:0; padding:.9rem; border:1px solid #385256; border-radius:8px; }
+.comparison-item h3 { font-size:1rem; }
+.comparison-item dl { margin:0; }
+.comparison-item dl div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.5rem; padding:.5rem 0; border-bottom:1px solid #385256; }
+.comparison-item dt { color:#a9c5b9; }
+.comparison-item dd { margin:0; }
+.studio-section-heading .studio-state { color:#102522; }
+.studio-section-heading .studio-state.state-unknown { color:#fff; background:#3e5b60; }
+.calibration-layout input[type=range] { accent-color:#78d8a8; }
+.library-filters { margin-bottom:1rem; }

@@ -1,6 +1,7 @@
 """Product contracts. Synthetic clips test file handling, not vision accuracy."""
 from __future__ import annotations
 
+import json
 import subprocess
 import cv2
 import numpy as np
@@ -136,5 +137,66 @@ def test_upload_job_review_export_and_delete(tmp_path, monkeypatch) -> None:
                    client.get(f"/api/matches/{match_id}/corrections").json())
         export = client.get(f"/api/matches/{match_id}/export/timeline.csv")
         assert export.status_code == 200 and "frame_number" in export.text
+        # A stored sample supplies known image coordinates for the calibration contract.
+        db.execute("UPDATE jobs SET status='completed', finished_at=CURRENT_TIMESTAMP WHERE id=?", (job_id,))
+        db.execute("INSERT INTO analysis_frames(match_id,job_id,frame_number,time_seconds,ball_status,"
+                   "possession,possession_reason,players_json) VALUES (?,?,?,?,?,?,?,?)",
+                   (match_id, job_id, 0, 0, "unknown", "unknown", "fixture",
+                    json.dumps([{"track_id": 1, "team": "A", "box": [150, 60, 170, 90]}])))
+        points = [(0, 0), (100, 0), (100, 60), (0, 60), (50, 30)]
+        pixels = [(.1, .1), (.9, .1), (.9, .9), (.1, .9), (.5, .5)]
+        landmarks = [{"image_x": px, "image_y": py, "pitch_x": x, "pitch_y": y}
+                     for (px, py), (x, y) in zip(pixels, points)]
+        url = f"/api/matches/{match_id}/runs/{job_id}/frames/0/calibration"
+        saved = client.put(url, json={"length": 100, "width": 60, "landmarks": landmarks})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["players"][0]["point"] == pytest.approx([50, 30])
+        assert client.get(url).json() == saved.json()
+        assert any(item["target_type"] == "pitch_calibration" for item in
+                   client.get(f"/api/matches/{match_id}/corrections").json())
         assert client.delete(f"/api/matches/{match_id}").status_code == 204
         assert client.get(f"/api/matches/{match_id}").status_code == 404
+
+
+def test_ball_requires_consecutive_evidence_for_weak_reacquisition() -> None:
+    ball = BallMemory()
+    ball.update(0, {"x": 10, "y": 10, "confidence": .9})
+    candidate = {"x": 500, "y": 300, "confidence": .5}
+    assert ball.update(9, candidate)["status"] == "unreliable_candidate"
+    assert ball.update(11, candidate)["status"] == "unreliable_candidate"
+    assert ball.update(12, candidate)["status"] == "observed"
+
+
+def test_possession_intervals_include_review_boundary_and_stop_at_trim() -> None:
+    from matchvision.product.possession import possession_intervals
+
+    rows = [
+        {"time_seconds": 1, "possession": "A", "possession_reason": "near_player"},
+        {"time_seconds": 1.2, "possession": "A", "possession_reason": "manual_review"},
+        {"time_seconds": 1.4, "possession": "unknown", "possession_reason": "camera_cut"},
+    ]
+    segments = possession_intervals(rows, 1.5, .2)
+    assert [item["state"] for item in segments] == ["A", "A", "unknown"]
+    assert [item["reviewed"] for item in segments] == [False, True, False]
+    assert segments[-1]["end"] == 1.5
+
+
+def test_pitch_calibration_requires_independent_landmark_to_align() -> None:
+    from matchvision.product.calibration import fit_pitch, project
+
+    pixels = [[.1, .1], [.9, .1], [.9, .9], [.1, .9], [.5, .5]]
+    meters = [[0, 0], [100, 0], [100, 60], [0, 60], [50, 30]]
+    transform, error = fit_pitch(pixels, meters)
+    assert error < .001
+    assert project(transform, (.5, .5)) == pytest.approx((50, 30))
+    meters[-1] = [45, 30]
+    with pytest.raises(ValueError, match="fifth landmark"):
+        fit_pitch(pixels, meters)
+
+
+def test_installed_xg_model_uses_shot_geometry() -> None:
+    if not (api.ROOT / "models/xg/xg_event_model.joblib").exists():
+        pytest.skip("Local event-data xG checkpoint is not installed")
+    near = api.estimate_xg(api.ShotCreate(team="A", time_seconds=1, x=112, y=40))
+    far = api.estimate_xg(api.ShotCreate(team="A", time_seconds=2, x=82, y=16))
+    assert 0 < far < near < 1

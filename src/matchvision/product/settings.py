@@ -4,6 +4,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "configs/product.yaml"
+ANALYSIS_PROFILES = {
+    "quick": {"image_size": 640, "max_width": 960, "frame_stride": 4},
+    "standard": {},
+    "high_detail": {"image_size": 1600, "max_width": 1920, "frame_stride": 2},
+    "review_first": {"image_size": 960, "max_width": 1280, "frame_stride": 1},
+}
 
 MODELS = {
     "football_v5": {

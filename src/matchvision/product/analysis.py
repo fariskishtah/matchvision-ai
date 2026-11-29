@@ -62,6 +62,7 @@ class BallMemory:
     def __init__(self, max_gap: int = 3):
         self.observed: deque[tuple[int, float, float]] = deque(maxlen=2)
         self.max_gap = max_gap
+        self.provisional: tuple[int, float, float] | None = None
 
     def update(self, frame_index: int, candidate: dict | list[dict] | None,
                width: int = 1280, height: int = 720, source: str = "detector") -> dict:
@@ -90,21 +91,37 @@ class BallMemory:
                 viable = [item for item in candidates
                           if math.hypot(item["x"] - prediction[0], item["y"] - prediction[1]) <= gate]
             elif prediction is not None and gap is not None:
-                viable = [item for item in candidates if item["confidence"] >= .75]
+                previous = self.provisional
+                viable = [
+                    item for item in candidates
+                    if item["confidence"] >= .75
+                    or (previous is not None and frame_index == previous[0] + 1
+                        and item["confidence"] >= .35
+                        and math.hypot(item["x"] - previous[1], item["y"] - previous[2]) <= math.hypot(width, height) * .04)
+                ]
             if viable:
                 chosen = max(viable, key=lambda item: item["confidence"] -
                              (.3 * math.hypot(item["x"] - prediction[0], item["y"] - prediction[1]) / gate
                               if prediction is not None else 0))
                 if chosen["confidence"] >= .12:
+                    if gap is not None and gap > max(6, self.max_gap):
+                        self.observed.clear()
+                    self.provisional = None
                     self.observed.append((frame_index, chosen["x"], chosen["y"]))
                     return {**chosen, "status": "observed", "source": source,
                             "candidate_count": len(candidates), "rejection_reason": None}
                 reason = "candidate_below_association_floor"
             else:
                 reason = "candidate_outside_motion_gate"
+                if gap is not None and gap > max(6, self.max_gap):
+                    best = max(candidates, key=lambda item: item["confidence"])
+                    self.provisional = ((frame_index, best["x"], best["y"])
+                                        if best["confidence"] >= .35 else None)
+                    reason = "awaiting_reacquisition_evidence"
             return {"x": None, "y": None, "confidence": max(item["confidence"] for item in candidates),
                     "status": "unreliable_candidate", "source": source,
                     "candidate_count": len(candidates), "rejection_reason": reason}
+        self.provisional = None
         if prediction is not None and gap is not None and 0 < gap <= self.max_gap:
             return {"x": prediction[0], "y": prediction[1], "confidence": None,
                     "status": "predicted", "source": "temporal_extrapolation",
@@ -140,7 +157,8 @@ class PossessionState:
             self.current, self.candidate, self.count = "unknown", None, 0
             return "unknown", "no_nearby_verified_team"
         observed = nearby[0][1]["team"]
-        if len(nearby) > 1 and nearby[1][1]["team"] != observed and nearby[1][0] - nearby[0][0] < maximum * 0.15:
+        opponent = next((distance for distance, player in nearby if player["team"] != observed), None)
+        if opponent is not None and opponent - nearby[0][0] < maximum * 0.15:
             self.current, self.candidate, self.count = "contested", None, 0
             return "contested", "opposing_players_near_ball"
         if observed == self.current:
@@ -154,11 +172,29 @@ class PossessionState:
         return self.current, "awaiting_confirmation"
 
 
+def scene_signature(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    histogram = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256])
+    cv2.normalize(histogram, histogram, alpha=1, norm_type=cv2.NORM_L1)
+    return small, histogram
+
+
+def is_hard_cut(previous: tuple[np.ndarray, np.ndarray], current: tuple[np.ndarray, np.ndarray]) -> bool:
+    return (float(cv2.absdiff(previous[0], current[0]).mean()) > 47
+            and cv2.compareHist(previous[1], current[1], cv2.HISTCMP_BHATTACHARYYA) > .55)
+
+
 def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tuple[str, str],
                   progress: Callable[[list[dict], int, int], None], cancelled: Callable[[], bool]) -> dict:
     from ultralytics import YOLO
     from ultralytics.trackers.byte_tracker import BYTETracker
 
+    device = params.get("device", "cpu")
+    if device == "mps":
+        import torch
+        if not torch.backends.mps.is_available():
+            raise ValueError("Apple Metal is unavailable in this worker. Queue a CPU analysis instead.")
     model_id = params["model"]
     model_info = MODELS[model_id]
     if not model_info["path"].is_file():
@@ -185,7 +221,11 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     possession = PossessionState(params["possession_distance_fraction"],
                                  params["confirmation_frames"], params["missing_ball_grace_frames"])
     colors = {"A": _rgb(team_colors[0]), "B": _rgb(team_colors[1])}
+    allow_pale = any(min(color) > 160 and max(color) - min(color) < 50 for color in colors.values())
     team_votes: dict[int, Counter] = {}
+    previous_scene = None
+    track_offset = 0
+    last_track_id = 0
     batch, counts = [], Counter()
     ball_observed = 0
     processed = 0
@@ -203,8 +243,18 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 ratio = params["max_width"] / w
                 frame = cv2.resize(frame, (round(w * ratio), round(h * ratio)))
                 h, w = frame.shape[:2]
+            scene = scene_signature(frame)
+            cut = previous_scene is not None and is_hard_cut(previous_scene, scene)
+            previous_scene = scene
+            if cut:
+                tracker.reset()
+                track_offset = last_track_id
+                team_votes.clear()
+                ball_memory = BallMemory(params["missing_ball_grace_frames"])
+                possession = PossessionState(params["possession_distance_fraction"],
+                                             params["confirmation_frames"], params["missing_ball_grace_frames"])
             threshold = min(params["player_confidence"], params["ball_confidence"])
-            result = model.predict(frame, conf=threshold, imgsz=params["image_size"], verbose=False)[0]
+            result = model.predict(frame, conf=threshold, imgsz=params["image_size"], device=device, verbose=False)[0]
             players, candidates = [], []
             boxes = result.boxes
             if boxes is not None:
@@ -224,10 +274,9 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 for tracked in tracker.update(cpu_boxes[person_mask], frame):
                     x1, y1, x2, y2, tid, confidence, class_id = tracked[:7]
                     box = tuple(map(int, (x1, y1, x2, y2)))
-                    track_id = int(tid)
+                    track_id = int(tid) + track_offset
+                    last_track_id = max(last_track_id, track_id)
                     label = names.get(int(class_id), "person")
-                    allow_pale = any(min(prototype) > 160 and max(prototype) - min(prototype) < 50
-                                     for prototype in colors.values())
                     color = _jersey_rgb(frame, box, allow_pale)
                     team = classify_team(color, colors, params["team_color_distance"])
                     votes = team_votes.setdefault(track_id, Counter())
@@ -242,6 +291,8 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
             if ball["status"] == "observed":
                 ball_observed += 1
             state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])
+            if cut and state == "unknown":
+                reason = "camera_cut"
             counts[state] += 1
             for player in players:
                 x1, y1, x2, y2 = player["box"]

@@ -75,6 +75,12 @@ def init_db() -> None:
             job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, kind TEXT NOT NULL,
             path TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS pitch_calibrations (
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            frame_number INTEGER NOT NULL,
+            landmarks TEXT NOT NULL,
+            PRIMARY KEY (job_id, frame_number)
+        );
         INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(matches)")}
@@ -87,6 +93,7 @@ def init_db() -> None:
             if name not in frame_columns:
                 db.execute(f"ALTER TABLE analysis_frames ADD COLUMN {name} {definition}")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (3)")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (4)")
 
 
 def one(sql: str, args: tuple = ()) -> dict | None:
