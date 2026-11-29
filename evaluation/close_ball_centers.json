@@ -1,0 +1,19 @@
+{
+  "source": "Mixkit one-on-one 43483",
+  "purpose": "Local close-up regression; one reviewer, same source used for development",
+  "image_size": [1280, 720],
+  "sample_frames": [0, 12, 24, 36, 48, 60, 72, 84, 96, 108],
+  "center_tolerance_px": 22,
+  "labels": [
+    {"frame": 0, "center": [728, 392], "visibility": "visible"},
+    {"frame": 12, "center": [728, 456], "visibility": "visible"},
+    {"frame": 24, "center": [354, 358], "visibility": "visible"},
+    {"frame": 36, "center": [210, 338], "visibility": "visible"},
+    {"frame": 48, "center": null, "visibility": "not_visible"},
+    {"frame": 60, "center": null, "visibility": "edge_clipped_excluded"},
+    {"frame": 72, "center": [904, 330], "visibility": "visible"},
+    {"frame": 84, "center": [954, 516], "visibility": "partially_occluded"},
+    {"frame": 96, "center": null, "visibility": "ambiguous_excluded"},
+    {"frame": 108, "center": null, "visibility": "ambiguous_excluded"}
+  ]
+}
