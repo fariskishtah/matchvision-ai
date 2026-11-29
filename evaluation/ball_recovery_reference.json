@@ -1,0 +1,29 @@
+{
+  "method": "Pixel centers visually checked by one reviewer on decoded source frames. The Pexels labels were located with a motion-proposal scan and checked on crops; this is a development comparison, not a blind benchmark. Static distractors only label a location, not the whole frame.",
+  "pexels_aerial": {
+    "source": "https://www.pexels.com/video/drone-footage-of-football-match-4729197/",
+    "native_size": [1920, 1080],
+    "tolerance_px": 8,
+    "visible": {
+      "558": [504, 28], "560": [491, 27], "562": [478, 26], "564": [466, 26],
+      "566": [455, 26], "568": [445, 26], "570": [435, 27], "572": [427, 30],
+      "574": [420, 34], "576": [415, 38], "578": [410, 44], "580": [405, 48]
+    },
+    "distractors": {"26": [701, 605], "112": [713, 603], "180": [712, 612], "420": [699, 376]}
+  },
+  "mixkit_aerial": {
+    "source": "https://mixkit.co/free-stock-video/soccer-match-on-a-grass-court-from-above-41372/",
+    "native_size": [1280, 720],
+    "tolerance_px": 8,
+    "visible": {},
+    "distractors": {"22": [476, 164]}
+  },
+  "mixkit_close": {
+    "source": "Mixkit one-on-one (43483)",
+    "native_size": [1280, 720],
+    "tolerance_px": 12,
+    "visible": {"92": [859, 460], "94": [727, 403], "96": [653, 403], "98": [626, 423]},
+    "distractors": {},
+    "release_source_frame_interval": [90, 92]
+  }
+}

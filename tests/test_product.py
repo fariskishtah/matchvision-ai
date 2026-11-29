@@ -245,3 +245,65 @@ def test_close_possession_waits_for_second_observation_through_one_predicted_gap
     assert engine.update(observed, [player], 1280, 720, .12)[0] == "unknown"
     assert engine.update(predicted, [player], 1280, 720, .12) == ("unknown", "pending_confirmation_through_gap")
     assert engine.update(observed, [player], 1280, 720, .12)[0] == "A"
+
+
+def test_close_release_needs_two_consistent_shrinking_regions() -> None:
+    from matchvision.product.ball_recovery import Blob, confirm_close_release
+
+    turf = np.full((720, 1280, 3), (51, 88, 42), np.uint8)
+    first, following = turf.copy(), turf.copy()
+    cv2.ellipse(first, (860, 461), (39, 18), 20, 0, 360, (157, 154, 142), -1)
+    cv2.ellipse(following, (733, 403), (23, 11), 20, 0, 360, (190, 181, 169), -1)
+    anchor = Blob(987, 524, 62 * 52, 62, 52)
+    path = confirm_close_release(first, following, anchor, .083)
+    assert path is not None
+    assert path[0].point == pytest.approx([860, 461], abs=2)
+    assert path[1].point == pytest.approx([733, 403], abs=2)
+    assert confirm_close_release(first, first, anchor, .083) is None
+
+
+def test_aerial_ball_ignores_camera_shift_of_stationary_pitch_marking() -> None:
+    from matchvision.product.aerial_ball import AerialBallEvidence
+
+    width, height = 1280, 720
+    texture = np.random.default_rng(228).integers(50, 98, (height // 6, width // 6), dtype=np.uint8)
+    grass = cv2.resize(texture, (width, height), interpolation=cv2.INTER_LINEAR)
+    pitch = cv2.merge((grass - 27, grass, grass - 20))
+    cv2.circle(pitch, (445, 280), 4, (190, 185, 180), -1)
+    for with_ball in (False, True):
+        detector = AerialBallEvidence()
+        hits = []
+        for i in range(6):
+            matrix = np.float32([[1, 0, i * 2], [0, 1, 0]])
+            frame = cv2.warpAffine(pitch, matrix, (width, height))
+            if with_ball:
+                cv2.circle(frame, (620 + i * 12, 325), 3, (230, 225, 212), -1)
+            hit = detector.observe(frame, [], 1.0, .08)
+            if hit is not None:
+                hits.append((i, hit))
+        if with_ball:
+            assert hits
+            for i, hit in hits:
+                assert hit.point == pytest.approx([620 + i * 12, 325], abs=1)
+        else:
+            assert not hits
+
+
+def test_shot_can_use_motion_evidence_without_fabricated_model_confidence() -> None:
+    from matchvision.product.shot_detection import shot_candidates
+
+    player = {"team": "A", "track_id": 17, "box": [767, 91, 1118, 559]}
+    frames = [
+        {"time_seconds": 3.67, "ball_status": "observed", "ball_confidence": .8,
+         "ball_x": 971, "ball_y": 532, "players": [player], "possession_reason": "near_player"},
+        {"time_seconds": 3.754, "ball_status": "observed", "ball_confidence": .8,
+         "ball_x": 987, "ball_y": 522, "players": [player], "possession_reason": "near_player"},
+        {"time_seconds": 3.837, "ball_status": "observed", "ball_confidence": None,
+         "ball_source": "close_release_motion", "ball_x": 860, "ball_y": 460, "players": [player],
+         "possession_reason": "ball_in_release"},
+    ]
+    result = shot_candidates(frames, 1280)
+    assert len(result) == 1
+    assert result[0]["evidence"] == "close_release_motion"
+    frames[2]["ball_status"] = "predicted"
+    assert shot_candidates(frames, 1280) == []

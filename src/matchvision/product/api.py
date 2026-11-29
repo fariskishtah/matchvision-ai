@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 import pandas as pd
 
 from .db import DATA_DIR, ROOT, all_rows, connect, enqueue, execute, init_db, new_id, one
+from .ball_recovery import MOTION_SOURCES
 from .calibration import fit_pitch, project
 from .settings import ANALYSIS_PROFILES, CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
 from .possession import possession_intervals
@@ -68,7 +69,7 @@ def params_for_match(match: dict, overrides: dict | None = None) -> dict:
     params.update(overrides or {})
     params["profile"] = profile
     params["device"] = params.get("device", "cpu")
-    params["pipeline_version"] = "3"
+    params["pipeline_version"] = "4"
     if params["model"] not in MODELS or not MODELS[params["model"]]["path"].is_file():
         raise HTTPException(422, "Selected model checkpoint is not installed")
     start = float(params.get("start_seconds", 0))
@@ -414,6 +415,8 @@ def match_analysis(match_id: str) -> dict:
                         "possession_share_all_frames": {key: value / len(frames) if frames else None
                                                         for key, value in counts.items()},
                         "ball_observed_frames": sum(row["ball_status"] == "observed" for row in frames),
+                        "ball_motion_frames": sum(row["ball_status"] == "observed" and row["ball_source"] in MOTION_SOURCES
+                                                  for row in frames),
                         "xg_verified_manual_shots": xg,
                         "shots_verified": sum(e["kind"] == "shot" for e in events)},
             "events": events,

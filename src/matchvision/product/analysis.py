@@ -14,6 +14,8 @@ import yaml
 
 from .settings import MODELS, ROOT
 from .overhead import player_proposals
+from .aerial_ball import AerialBallEvidence
+from .ball_recovery import Blob, MOTION_SOURCES, ball_overlay_label, confirm_close_release
 
 
 class AnalysisCancelled(Exception):
@@ -222,6 +224,28 @@ def is_hard_cut(previous: tuple[np.ndarray, np.ndarray], current: tuple[np.ndarr
             and cv2.compareHist(previous[1], current[1], cv2.HISTCMP_BHATTACHARYYA) > .55)
 
 
+def _sampled_frames(capture, start: int, end: int, stride: int, cancelled: Callable[[], bool]):
+    pending = None
+    for frame_number in range(start, end):
+        if cancelled():
+            raise AnalysisCancelled()
+        ok, frame = capture.read()
+        if not ok:
+            break
+        if (frame_number - start) % stride:
+            continue
+        if pending is not None:
+            yield pending[0], pending[1], frame
+        pending = frame_number, frame
+    if pending is not None:
+        yield pending[0], pending[1], None
+
+
+def _motion_observation(blob: Blob, source: str, candidate_count: int) -> dict:
+    return {"x": float(blob.x), "y": float(blob.y), "status": "observed", "confidence": None,
+            "source": source, "candidate_count": candidate_count, "rejection_reason": None}
+
+
 def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tuple[str, str],
                   progress: Callable[[list[dict], int, int], None], cancelled: Callable[[], bool]) -> dict:
     from ultralytics import YOLO
@@ -248,7 +272,11 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     start = float(params.get("start_seconds", 0))
     end = float(params["end_seconds"])
     stride = int(params["frame_stride"])
+    sample_seconds = stride / fps
     overhead = params.get("camera_view") == "overhead_sunlit"
+    aerial_ball = AerialBallEvidence() if overhead else None
+    release_anchor: Blob | None = None
+    pending_release: Blob | None = None
     start_frame, end_frame = int(start * fps), int(end * fps)
     total = max(1, math.ceil((end_frame - start_frame) / stride))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
@@ -270,14 +298,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     ball_observed = 0
     processed = 0
     try:
-        for source_frame in range(start_frame, end_frame):
-            if cancelled():
-                raise AnalysisCancelled()
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if (source_frame - start_frame) % stride:
-                continue
+        for source_frame, frame, following in _sampled_frames(cap, start_frame, end_frame, stride, cancelled):
             h, w = frame.shape[:2]
             if w > params["max_width"]:
                 ratio = params["max_width"] / w
@@ -292,6 +313,9 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 team_votes.clear()
                 recent_close_kit.clear()
                 ball_memory = BallMemory(params["missing_ball_grace_frames"])
+                release_anchor = pending_release = None
+                if overhead:
+                    aerial_ball = AerialBallEvidence()
                 possession = PossessionState(params["possession_distance_fraction"],
                                              params["confirmation_frames"], params["missing_ball_grace_frames"], overhead)
             threshold = min(params["player_confidence"], params["ball_confidence"])
@@ -351,9 +375,51 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                                     "source": "overhead_shadow" if overhead else model_id,
                                     "foot_x": (box[0]+box[2])/2, "foot_y": (box[1]+box[3])/2 if overhead else box[3]})
             ball = ball_memory.update(processed, candidates, w, h, model_id)
+            if overhead and aerial_ball is not None:
+                moving = aerial_ball.observe(frame, players, 1 - params.get("overhead_right_exclusion", 0),
+                                             sample_seconds)
+                if moving is not None:
+                    ball = _motion_observation(moving, "overhead_motion", len(candidates))
+                else:
+                    # An isolated detector hit can be a penalty spot or shirt detail.
+                    ball = {"x": None, "y": None, "status": "unreliable_candidate" if candidates else "unknown",
+                            "confidence": None, "source": model_id if candidates else None,
+                            "candidate_count": len(candidates),
+                            "rejection_reason": "no_independent_ball_motion" if candidates else None}
+            elif not overhead:
+                following_release, pending_release = pending_release, None
+                if ball["status"] != "observed" and following_release is not None:
+                    ball = _motion_observation(following_release, "close_release_motion", len(candidates))
+                elif ball["status"] != "observed" and release_anchor is not None and following is not None:
+                    if following.shape[:2] != (h, w):
+                        if following.shape[1] > params["max_width"]:
+                            following = cv2.resize(following, (w, h))
+                    if (following.shape == frame.shape and
+                            not is_hard_cut(scene, scene_signature(following))):
+                        recovered = confirm_close_release(frame, following, release_anchor, sample_seconds)
+                        if recovered:
+                            here, pending_release = recovered
+                            ball = _motion_observation(here, "close_release_motion", len(candidates))
+                            ball_memory.observed.clear()
+                            ball_memory.provisional = None
+                release_anchor = None
             if ball["status"] == "observed":
                 ball_observed += 1
-            state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])
+            if ball["source"] == "close_release_motion":
+                # A ball moving freely after contact is not player control.
+                possession = PossessionState(params["possession_distance_fraction"],
+                                             params["confirmation_frames"], params["missing_ball_grace_frames"])
+                state, reason = "unknown", "ball_in_release"
+            else:
+                state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])
+                if ball["source"] == "overhead_motion":
+                    reason = "motion_without_confirmed_control"
+            if (not overhead and state in ("A", "B") and ball["status"] == "observed"
+                    and (ball["confidence"] or 0) >= .45 and ball.get("box")):
+                left, top, right, bottom = ball["box"]
+                bw, bh = right - left, bottom - top
+                if bw >= .035 * w and bh >= .042 * h:
+                    release_anchor = Blob(ball["x"], ball["y"], bw * bh, bw, bh)
             if cut:
                 reason = "camera_cut"
             counts[state] += 1
@@ -364,10 +430,13 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 cv2.putText(frame, f"{player['team'] or '?'} #{player['track_id']}", (x1, max(20, y1-5)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
             if ball["x"] is not None:
+                motion = ball["source"] in MOTION_SOURCES
+                marker = (230, 220, 75) if motion else (0, 250, 250) if ball["status"] == "observed" else (100, 150, 170)
                 cv2.circle(frame, (round(ball["x"]), round(ball["y"])), 12,
-                           (0, 250, 250) if ball["status"] == "observed" else (100, 150, 170), 2)
+                           marker, 2)
             cv2.rectangle(frame, (0, 0), (min(w, 540), 50), (11, 26, 36), -1)
-            cv2.putText(frame, f"Possession: {state} | Ball: {ball['status']}", (14, 33),
+            ball_label = ball_overlay_label(ball["status"], ball["source"])
+            cv2.putText(frame, f"Possession: {state} | Ball: {ball_label}", (14, 33),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (245, 250, 250), 2)
             if writer is None:
                 writer = cv2.VideoWriter(str(raw_path), cv2.VideoWriter_fourcc(*"mp4v"),

@@ -8,6 +8,8 @@ import subprocess
 
 import cv2
 
+from .ball_recovery import ball_overlay_label
+
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 MAX_UPLOAD_BYTES = 2 * 1024**3
@@ -96,7 +98,8 @@ def render_reviewed_video(source: Path, destination: Path, frames: list[dict]) -
             if index < len(frames):
                 row = frames[index]
                 cv2.rectangle(frame, (0, 0), (min(width, 540), 50), (11, 26, 36), -1)
-                cv2.putText(frame, f"Possession: {row['possession']} | Ball: {row['ball_status']}",
+                ball_label = ball_overlay_label(row["ball_status"], row.get("ball_source"))
+                cv2.putText(frame, f"Possession: {row['possession']} | Ball: {ball_label}",
                             (14, 33), cv2.FONT_HERSHEY_SIMPLEX, .7, (245, 250, 250), 2)
             writer.write(frame)
             index += 1

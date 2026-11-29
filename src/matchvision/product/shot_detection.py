@@ -27,9 +27,10 @@ def shot_candidates(frames: list[dict], analysis_width: int) -> list[dict]:
     for frame in frames:
         if frame.get("original_possession_reason", frame["possession_reason"]) == "camera_cut":
             observations.clear()
-        if frame["ball_status"] != "observed" or (frame["ball_confidence"] or 0) < .25:
+        close_release = frame.get("ball_source") == "close_release_motion"
+        if frame["ball_status"] != "observed" or ((frame["ball_confidence"] or 0) < .25 and not close_release):
             continue
-        current_owner = _near_player(frame)
+        current_owner = None if close_release else _near_player(frame)
         now = frame["time_seconds"]
         observations = [item for item in observations if now - item[0]["time_seconds"] <= .48]
         if observations:
@@ -52,13 +53,15 @@ def shot_candidates(frames: list[dict], analysis_width: int) -> list[dict]:
                     previous_speed = math.hypot(release["ball_x"] - anchor["ball_x"],
                                                 release["ball_y"] - anchor["ball_y"]) / (release["time_seconds"] - anchor["time_seconds"])
                     speed = travel / elapsed
-                    if (travel >= max(analysis_width * .032, height * .36)
-                            and speed >= max(analysis_width * .18, previous_speed * 1.7)
-                            and outside >= height * .4):
+                    standard_departure = travel >= max(analysis_width * .032, height * .36) and outside >= height * .4
+                    motion_departure = close_release and elapsed <= .12 and travel >= analysis_width * .062
+                    if ((standard_departure or motion_departure)
+                            and speed >= max(analysis_width * .18, previous_speed * 1.7)):
                         candidates.append({
                             "start": release["time_seconds"], "end": now, "team": player["team"],
                             "track_id": player["track_id"], "displacement_px": round(travel, 1),
                             "speed_px_s": round(speed, 1), "status": "needs_review",
+                            "evidence": "close_release_motion" if close_release else "detector_release",
                         })
         observations.append((frame, current_owner))
 
