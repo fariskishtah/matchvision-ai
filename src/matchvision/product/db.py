@@ -81,6 +81,13 @@ def init_db() -> None:
             landmarks TEXT NOT NULL,
             PRIMARY KEY (job_id, frame_number)
         );
+        CREATE TABLE IF NOT EXISTS studio_items (
+            id TEXT PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK(kind IN ('tag','drawing','clip','playlist')),
+            payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_studio_match_kind ON studio_items(match_id, kind);
         INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
         """)
         columns = {row[1] for row in db.execute("PRAGMA table_info(matches)")}
@@ -94,6 +101,7 @@ def init_db() -> None:
                 db.execute(f"ALTER TABLE analysis_frames ADD COLUMN {name} {definition}")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (3)")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (4)")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (5)")
 
 
 def one(sql: str, args: tuple = ()) -> dict | None:

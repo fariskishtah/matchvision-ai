@@ -719,6 +719,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
     { name = "pandas" },
+    { name = "pillow" },
     { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "scikit-learn" },
@@ -729,7 +730,6 @@ dependencies = [
 
 [package.optional-dependencies]
 education = [
-    { name = "pillow" },
     { name = "torch" },
 ]
 report = [
@@ -748,7 +748,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "opencv-python-headless", specifier = ">=4.9,<5" },
     { name = "pandas", specifier = ">=2.1,<3" },
-    { name = "pillow", marker = "extra == 'education'", specifier = ">=10,<12" },
+    { name = "pillow", specifier = ">=10.1,<13" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8,<10" },
     { name = "python-multipart", specifier = ">=0.0.20,<1" },
     { name = "pyyaml", specifier = ">=6,<7" },

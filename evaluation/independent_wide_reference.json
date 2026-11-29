@@ -1,0 +1,65 @@
+{
+  "source_frame": 0,
+  "coordinate_space": [
+    1100,
+    618
+  ],
+  "subset": "Preselected clearly distinct on-field players in the central region left of the pole and up to x=665 on the right; deliberately excludes overlaps and ambiguous figures.",
+  "centers": [
+    [
+      199,
+      387
+    ],
+    [
+      250,
+      395
+    ],
+    [
+      283,
+      388
+    ],
+    [
+      343,
+      400
+    ],
+    [
+      363,
+      395
+    ],
+    [
+      445,
+      383
+    ],
+    [
+      462,
+      410
+    ],
+    [
+      491,
+      401
+    ],
+    [
+      505,
+      393
+    ],
+    [
+      505,
+      425
+    ],
+    [
+      623,
+      413
+    ],
+    [
+      651,
+      403
+    ],
+    [
+      661,
+      396
+    ]
+  ],
+  "ball": "unresolved visually",
+  "camera": "oblique wide, standard profile",
+  "center_tolerance_px": 11
+}

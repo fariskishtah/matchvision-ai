@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Analysis, Match } from './App';
 
 type Point = { image_x: number; image_y: number; pitch_x: number; pitch_y: number };
-type Calibration = { length: number; width: number; landmarks: Point[] };
+type Calibration = { length: number; width: number; landmarks: Point[]; dimension_basis: 'measured' | 'nominal' };
 type Result = {
   calibration: Calibration;
   check_error_m: number;
@@ -16,6 +16,7 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
   const initialIndex = frames.findIndex(frame => frame.time_seconds >= time);
   const [index, setIndex] = useState(Math.max(0, initialIndex));
   const [length, setLength] = useState('');
+  const [basis, setBasis] = useState<Calibration['dimension_basis']>('measured');
   const [width, setWidth] = useState('');
   const [pitchX, setPitchX] = useState('');
   const [pitchY, setPitchY] = useState('');
@@ -30,7 +31,7 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
     if (!base) return;
     const controller = new AbortController();
     const previous = () => {
-      setLandmarks([]); setResult(null); setPixel(null); setError(''); setLength(''); setWidth('');
+      setLandmarks([]); setResult(null); setPixel(null); setError(''); setLength(''); setWidth(''); setBasis('measured');
     };
     previous();
     fetch(`${base}/calibration`, { signal: controller.signal })
@@ -40,6 +41,7 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
         if (data && !controller.signal.aborted) {
           setResult(data);
           setLandmarks(data.calibration.landmarks);
+          setBasis(data.calibration.dimension_basis);
           setLength(String(data.calibration.length));
           setWidth(String(data.calibration.width));
         }
@@ -57,7 +59,7 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
     try {
       const response = await fetch(`${base}/calibration`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ length: Number(length), width: Number(width), landmarks }),
+        body: JSON.stringify({ length: Number(length), width: Number(width), landmarks, dimension_basis: basis }),
       });
       const data = await response.json();
       if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Check the pitch dimensions and all five landmark coordinates.');
@@ -82,7 +84,8 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
         {landmarks.map((point, i) => <b key={i} style={{ left: `${point.image_x * 100}%`, top: `${point.image_y * 100}%` }}>{i + 1}</b>)}
         {pixel && <b style={{left:`${pixel[0] * 100}%`, top:`${pixel[1] * 100}%`}}>+</b>}
       </div>
-      <p className="panel-note">Use measured pitch dimensions. Pick four visible landmarks around the area of interest, then a fifth point to check the fit. X runs along pitch length and Y across its width.</p>
+      <p className="panel-note">Pick four visible landmarks around the area of interest, then a fifth point to check the fit. Use nominal dimensions for approximate geometry when field measurements are unavailable. X runs along pitch length and Y across its width.</p>
+      <label>Pitch dimensions<select value={basis} onChange={e => { setBasis(e.target.value as Calibration['dimension_basis']); setResult(null); }}><option value="measured">Measured</option><option value="nominal">Nominal (approximate)</option></select></label>
       <div className="form-grid compact">
         <label>Pitch length (m)<input type="number" min="1" max="120" value={length} onChange={e => { setLength(e.target.value); setResult(null); }}/></label>
         <label>Pitch width (m)<input type="number" min="1" max="90" value={width} onChange={e => { setWidth(e.target.value); setResult(null); }}/></label>
@@ -99,7 +102,7 @@ export function PitchCalibration({ match, analysis, time, onVideo }: {
     <div className="panel">
       <h2>Player positions</h2>
       {result ? <>
-        <p>Check landmark error {result.check_error_m.toFixed(2)} m · {result.players.length} tracks inside the calibrated region.</p>
+        <p>{result.calibration.dimension_basis === 'nominal' ? 'Nominal geometry · ' : ''}Check landmark error {result.check_error_m.toFixed(2)} m · {result.players.length} tracks inside the calibrated region.</p>
         <svg className="calibration-pitch" viewBox={`-4 -4 ${result.calibration.length + 8} ${result.calibration.width + 8}`} role="img" aria-label="Estimated player positions on the calibrated frame">
           <rect x="0" y="0" width={result.calibration.length} height={result.calibration.width} fill="#173a31" stroke="#93c3ae" strokeWidth=".3"/>
           <path d={`M ${result.calibration.length / 2} 0 v ${result.calibration.width}`} stroke="#93c3ae" strokeWidth=".25"/>

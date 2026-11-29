@@ -25,6 +25,8 @@ from .calibration import fit_pitch, project
 from .settings import ANALYSIS_PROFILES, CONFIG_PATH, MODELS, load_settings, model_status, validate_analysis
 from .possession import possession_intervals
 from .shot_detection import shot_candidates
+from .studio import list_items, scoped_pass_summary
+from .studio_video import router as studio_router
 from .video import ALLOWED_EXTENSIONS, MAX_UPLOAD_BYTES, VideoError, check_storage, probe_video, render_reviewed_video
 
 
@@ -36,6 +38,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="MatchVision AI", version="0.2.0", lifespan=lifespan)
+app.include_router(studio_router)
 
 
 def require_match(match_id: str) -> dict:
@@ -380,6 +383,19 @@ def evidence_assessment(frames: list[dict], counts: dict[str, int]) -> dict:
                          "unknown_possession_frames": round(counts["unknown"] / total, 3)}}
 
 
+def _candidate_id(run_id: str, candidate: dict) -> str:
+    identity = f"{run_id}:{candidate['track_id']}:{candidate['team']}:{candidate['start']:.6f}:{candidate['end']:.6f}"
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def _candidate_decisions(match_id: str) -> dict[str, str]:
+    rows = all_rows(
+        "SELECT target_id,new_value FROM corrections WHERE match_id=? AND target_type='shot_candidate' ORDER BY rowid",
+        (match_id,),
+    )
+    return {row["target_id"]: row["new_value"] for row in rows}
+
+
 @app.get("/api/matches/{match_id}/analysis")
 def match_analysis(match_id: str) -> dict:
     match = require_match(match_id)
@@ -397,7 +413,12 @@ def match_analysis(match_id: str) -> dict:
     overhead = params.get("camera_view") == "overhead_sunlit"
     analysis_width = min(match["width"], params.get("max_width", match["width"]))
     candidates = [] if overhead else shot_candidates(frames, analysis_width)
+    decisions = _candidate_decisions(match_id) if candidates else {}
     for candidate in candidates:
+        candidate["id"] = _candidate_id(run["id"], candidate)
+        if decisions.get(candidate["id"]) == "dismissed":
+            candidate["status"] = "dismissed"
+            continue
         for event in events:
             if (event["kind"] == "shot" and event["team"] == candidate["team"] and
                     candidate["start"] - .1 <= event["time_seconds"] <= candidate["end"] + .1):
@@ -408,7 +429,9 @@ def match_analysis(match_id: str) -> dict:
     xg = {key: (round(sum(e["xg"] or 0 for e in events if e["kind"] == "shot" and e["team"] == key), 3)
                 if any(e["xg"] is not None for e in events if e["kind"] == "shot" and e["team"] == key) else None)
           for key in ("A", "B")}
+    items = list_items(match_id)
     return {"match": match, "job": latest_job(match_id), "analysis_run": run,
+            "studio_items": items, "pass_analysis": scoped_pass_summary(items, events),
             "review_revision": review_revision, "frames": frames, "possession_intervals": intervals,
             "summary": {"frames": len(frames), "possession_counts": counts,
                         "possession_seconds": seconds, "analyzed_seconds": round(sum(seconds.values()), 6),
@@ -426,6 +449,35 @@ def match_analysis(match_id: str) -> dict:
             "evidence_assessment": evidence_assessment(frames, counts),
             "limitations": ["Possession is an unvalidated estimate unless manually reviewed",
                             "xG comes only from manually verified shot locations, not automatic video events"]}
+
+
+class CandidateDecision(BaseModel):
+    status: Literal["dismissed", "pending"]
+
+
+@app.put("/api/matches/{match_id}/shot-candidates/{candidate_id}")
+def review_candidate(match_id: str, candidate_id: str, decision: CandidateDecision) -> dict:
+    report = match_analysis(match_id)
+    candidate = next((entry for entry in report["shot_candidates"] if entry["id"] == candidate_id), None)
+    if candidate is None:
+        raise HTTPException(404, "Shot cue not found in the current analysis run")
+    if candidate.get("reviewed_event_id"):
+        raise HTTPException(409, "This cue already has a reviewed shot. Edit the linked shot first.")
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        last = connection.execute(
+            "SELECT new_value FROM corrections WHERE match_id=? AND target_type='shot_candidate' "
+            "AND target_id=? ORDER BY rowid DESC LIMIT 1", (match_id, candidate_id),
+        ).fetchone()
+        previous = last["new_value"] if last else "pending"
+        if previous != decision.status:
+            connection.execute(
+                "INSERT INTO corrections(id,match_id,target_type,target_id,field,previous_value,new_value,reason) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (new_id(), match_id, "shot_candidate", candidate_id, "status", previous, decision.status,
+                 "Analyst cue review"),
+            )
+    return {"id": candidate_id, "status": decision.status}
 
 
 class ShotCreate(BaseModel):
@@ -448,6 +500,7 @@ class PitchCalibration(BaseModel):
     length: float = Field(gt=0, le=120)
     width: float = Field(gt=0, le=90)
     landmarks: list[PitchLandmark] = Field(min_length=5, max_length=5)
+    dimension_basis: Literal["measured", "nominal"] = "measured"
 
 
 def _calibration_frame(match_id: str, job_id: str, frame_number: int) -> tuple[dict, dict, dict]:
@@ -669,7 +722,7 @@ def video_asset(match_id: str, kind: Literal["original", "annotated", "raw_annot
 
 @app.get("/api/matches/{match_id}/export/{kind}")
 def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.csv", "player_tracks.csv",
-                                             "possession_sequences.csv", "annotated.mp4", "raw_annotated.mp4"]):
+                                             "possession_sequences.csv", "match_stats.csv", "annotated.mp4", "raw_annotated.mp4"]):
     if kind == "annotated.mp4":
         return FileResponse(_reviewed_artifact(match_id), media_type="video/mp4",
                             filename=f"matchvision-{match_id[:8]}.mp4")
@@ -694,15 +747,41 @@ def export_match(match_id: str, kind: Literal["json", "timeline.csv", "events.cs
     elif kind == "possession_sequences.csv":
         rows = iter(analysis["possession_intervals"])
         columns = ["start", "end", "duration", "state", "reviewed", "frames"]
+    elif kind == "match_stats.csv":
+        summary = analysis["summary"]
+        rows = (
+            {"state": state, "sampled_frames": count, "seconds": summary["possession_seconds"][state],
+             "share_of_all_frames": summary["possession_share_all_frames"][state],
+             "verified_shots": (sum(event["team"] == state and event["kind"] == "shot"
+                                    for event in analysis["events"]) if state in ("A", "B") else None),
+             "verified_xg": summary["xg_verified_manual_shots"].get(state),
+             **{key: analysis["pass_analysis"].get(state, {}).get(key)
+                for key in ("attempted", "complete", "completion", "xa")}}
+            for state, count in summary["possession_counts"].items()
+        )
+        columns = ["state", "sampled_frames", "seconds", "share_of_all_frames", "verified_shots",
+                   "verified_xg", "attempted", "complete", "completion", "xa"]
     else:
-        rows = iter(analysis["events"])
-        columns = ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status"]
+        tags = [{"time_seconds": item["time"], "source": "manual_tag", "status": "reviewed", **item,
+                 "kind": "tag", "event_analysis_job_id": item["run_id"]}
+                for item in analysis["studio_items"] if item["kind"] == "tag"]
+        rows = iter(sorted([*analysis["events"], *tags], key=lambda row: row["time_seconds"]))
+        columns = ["id", "time_seconds", "kind", "team", "x", "y", "xg", "source", "status", "category",
+                   "note", "outcome", "sender", "receiver", "event_analysis_job_id", "assisted_shot"]
     run = analysis["analysis_run"]
     metadata = {"analysis_job_id": run["id"] if run else None, "review_revision": analysis["review_revision"]}
     output = StringIO()
     writer = csv.DictWriter(output, fieldnames=columns + list(metadata), extrasaction="ignore")
     writer.writeheader()
-    writer.writerows({**row, **metadata} for row in rows)
+    # Guard spreadsheet cells whose content is entered by an analyst.
+    def csv_row(row: dict) -> dict:
+        row = {**row, **metadata}
+        for field in ("category", "note"):
+            value = row.get(field)
+            if isinstance(value, str) and value.lstrip(" ").startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+                row[field] = "'" + value
+        return row
+    writer.writerows(csv_row(row) for row in rows)
     return Response(output.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="matchvision-{match_id[:8]}-{kind}"'})
 
