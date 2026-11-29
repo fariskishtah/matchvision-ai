@@ -1,0 +1,17 @@
+{
+  "source": "Mixkit goal play 43499",
+  "purpose": "Local regression on an already inspected source; one reviewer, no independent test set",
+  "image_size": [1280, 720],
+  "sample_frames": [0, 24, 48, 72, 96, 120, 144, 168],
+  "center_tolerance_px": 22,
+  "labels": [
+    {"frame": 0, "center": [728, 476], "visibility": "visible"},
+    {"frame": 24, "center": [916, 458], "visibility": "visible"},
+    {"frame": 48, "center": [628, 310], "visibility": "visible"},
+    {"frame": 72, "center": [646, 310], "visibility": "visible"},
+    {"frame": 96, "center": [510, 280], "visibility": "visible"},
+    {"frame": 120, "center": [788, 326], "visibility": "partially_occluded"},
+    {"frame": 144, "center": [782, 420], "visibility": "visible"},
+    {"frame": 168, "center": null, "visibility": "ambiguous_excluded"}
+  ]
+}

@@ -1,6 +1,6 @@
 # MatchVision AI
 
-Advanced Football Match Analysis, Possession Estimation & Expected Goals Intelligence. University Project 05 for Faris Mohamed Kishtah.
+Local football video analysis, possession review, shot intelligence and evidence exports.
 
 ## Local MatchVision product
 
@@ -8,7 +8,7 @@ Run `./start_matchvision.sh` from this repository and open [http://127.0.0.1:876
 
 For a CPU-only container fallback, run `docker compose --profile cpu up --build -d` and open the same URL. Stop it with `docker compose --profile cpu down`. Stop the native instance first because both modes bind port 8765. The container stores its data separately in `data/product_cpu/` because stored file paths differ between macOS and Linux. The CPU image is much slower and may need substantial temporary disk space to build.
 
-The web app supports upload, match metadata, queued analysis, cancellation and retry, original and annotated H.264 video, evidence-backed possession summaries, manual shot and possession review, an audit trail, and MP4/CSV/JSON exports. Its 120 × 80 pitch is for manually reviewed shot locations; it does not imply field calibration. xG is computed from the existing event model **only** for manually verified shots in 11 versus 11 matches. Other formats retain reviewed shots with xG unavailable. Automatic shot detection, pitch calibration, xT, xA, passing networks, and validated player identity are not implemented. Ball candidates and possession from the detector are unvalidated and may be wrong on different cameras or kits. See `docs/PRODUCT_STATUS.md` for measured video runs and troubleshooting.
+The web app supports upload, match metadata, queued analysis, cancellation and retry, original and annotated H.264 video, evidence-backed possession summaries, manual shot and possession review, an audit trail, and MP4/CSV/JSON exports. Its 120 × 80 pitch is for manually reviewed shot locations; it does not imply field calibration. xG is computed from the existing event model **only** for manually verified shots in 11 versus 11 matches. Other formats retain reviewed shots with xG unavailable. Studio groups possession into video-linked sequences. Tactical calibration uses five manual landmarks to map one sampled frame. Reviewed shots support highlight clips and the library compares evidence across saved runs. Automatic shot detection, xT, xA, passing networks, and validated player identity are not implemented. Ball candidates and possession from the detector are unvalidated and may be wrong on different cameras or kits. See `docs/PRODUCT_STATUS.md` for measured video runs and troubleshooting.
 
 The earlier Streamlit app, training code, reports, and checkpoints remain available below as research history.
 
