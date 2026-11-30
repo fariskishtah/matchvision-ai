@@ -24,9 +24,11 @@ def shot_candidates(frames: list[dict], analysis_width: int) -> list[dict]:
     """Use observed ball positions only. A driven pass can also meet these rules."""
     observations = []
     candidates = []
+    scene = 0
     for frame in frames:
         if frame.get("original_possession_reason", frame["possession_reason"]) == "camera_cut":
             observations.clear()
+            scene += 1
         close_release = frame.get("ball_source") == "close_release_motion"
         if frame["ball_status"] != "observed" or ((frame["ball_confidence"] or 0) < .25 and not close_release):
             continue
@@ -57,20 +59,20 @@ def shot_candidates(frames: list[dict], analysis_width: int) -> list[dict]:
                     motion_departure = close_release and elapsed <= .12 and travel >= analysis_width * .062
                     if ((standard_departure or motion_departure)
                             and speed >= max(analysis_width * .18, previous_speed * 1.7)):
-                        candidates.append({
+                        candidates.append((scene, {
                             "start": release["time_seconds"], "end": now, "team": player["team"],
                             "track_id": player["track_id"], "displacement_px": round(travel, 1),
                             "speed_px_s": round(speed, 1), "status": "needs_review",
                             "evidence": "close_release_motion" if close_release else "detector_release",
-                        })
+                        }))
         observations.append((frame, current_owner))
 
     # A single action should generate one cue even if the ball is seen several times.
     merged = []
-    for candidate in candidates:
-        if merged and candidate["start"] - merged[-1]["end"] < .8:
-            if candidate["speed_px_s"] > merged[-1]["speed_px_s"]:
-                merged[-1] = candidate
+    for scene, candidate in candidates:
+        if merged and scene == merged[-1][0] and candidate["start"] - merged[-1][1]["end"] < .8:
+            if candidate["speed_px_s"] > merged[-1][1]["speed_px_s"]:
+                merged[-1] = (scene, candidate)
         else:
-            merged.append(candidate)
-    return merged
+            merged.append((scene, candidate))
+    return [candidate for _, candidate in merged]

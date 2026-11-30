@@ -29,7 +29,7 @@ def _rgb(hex_color: str) -> np.ndarray:
     return np.array([int(value[i:i + 2], 16) for i in (0, 2, 4)], dtype=float)
 
 
-def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int], allow_pale: bool = False) -> np.ndarray | None:
+def _torso(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray | None:
     x1, y1, x2, y2 = box
     h, w = frame.shape[:2]
     x1, x2, y1, y2 = max(0, x1), min(w, x2), max(0, y1), min(h, y2)
@@ -37,7 +37,12 @@ def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int], allow_pale: b
         return None
     crop = frame[y1 + (y2-y1)//5:y1 + (y2-y1)//2,
                  x1 + (x2-x1)//4:x2 - (x2-x1)//4]
-    if crop.size == 0:
+    return crop if crop.size else None
+
+
+def _jersey_rgb(frame: np.ndarray, box: tuple[int, int, int, int], allow_pale: bool = False) -> np.ndarray | None:
+    crop = _torso(frame, box)
+    if crop is None:
         return None
     pixels = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).reshape(-1, 3)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).reshape(-1, 3)
@@ -59,6 +64,43 @@ def classify_team(color: np.ndarray | None, colors: dict[str, np.ndarray], gap: 
     if distances[ordered[0]] > 110 or distances[ordered[1]] - distances[ordered[0]] < gap:
         return None
     return ordered[0]
+
+
+def _pale_team(frame: np.ndarray, box: tuple[int, int, int, int], colors: dict[str, np.ndarray]) -> str | None:
+    """A light kit needs sustained torso coverage, even if a logo is saturated."""
+    options = [team for team, color in colors.items() if min(color) > 160 and np.ptp(color) < 50]
+    if len(options) != 1:
+        return None
+    crop = _torso(frame, box)
+    if crop is None:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    pale = (hsv[..., 1] <= 58) & (hsv[..., 2] >= 108)
+    if float(pale.mean()) < .5:
+        return None
+    # Exclude narrow bright stripes and sleeve edges by checking both torso halves.
+    left, right = np.array_split(pale, 2, axis=1)
+    return options[0] if min(float(left.mean()), float(right.mean())) >= .34 else None
+
+
+class TeamEvidence:
+    def __init__(self):
+        self.recent: deque[tuple[float, str | None]] = deque(maxlen=150)
+
+    def update(self, now: float, sample: str | None) -> str | None:
+        self.recent.append((now, sample))
+        while self.recent and now - self.recent[0][0] > .8:
+            self.recent.popleft()
+        votes = Counter(value for _, value in self.recent if value is not None)
+        if sample is None:
+            recent_votes = {value for time, value in self.recent if now - time <= .32 and value is not None}
+            if len(recent_votes) == 1:
+                candidate = next(iter(recent_votes))
+                return candidate if votes[candidate] >= 2 and votes[candidate] >= .75 * votes.total() else None
+            return None
+        if votes.total() >= 3 and votes[sample] < .4 * votes.total():
+            return None
+        return sample
 
 
 class BallMemory:
@@ -125,7 +167,8 @@ class BallMemory:
                     "status": "unreliable_candidate", "source": source,
                     "candidate_count": len(candidates), "rejection_reason": reason}
         self.provisional = None
-        if prediction is not None and gap is not None and 0 < gap <= self.max_gap:
+        if (prediction is not None and gap is not None and 0 < gap <= self.max_gap
+                and 0 <= prediction[0] < width and 0 <= prediction[1] < height):
             return {"x": prediction[0], "y": prediction[1], "confidence": None,
                     "status": "predicted", "source": "temporal_extrapolation",
                     "candidate_count": 0, "rejection_reason": None}
@@ -135,7 +178,8 @@ class BallMemory:
 
 class PossessionState:
     def __init__(self, distance_fraction: float, confirmation_frames: int, grace_frames: int,
-                 overhead: bool = False):
+                 overhead: bool = False, temporal: bool = False):
+        self.temporal = temporal
         self.distance_fraction = distance_fraction
         self.confirmation_frames = confirmation_frames
         self.grace_frames = grace_frames
@@ -182,8 +226,14 @@ class PossessionState:
             return math.hypot(horizontal, ball["y"] - player["foot_y"])
 
         nearby = sorted(((distance(p), p)
-                         for p in players if self.overhead or p["team"] in ("A", "B")), key=lambda pair: pair[0])
-        nearby = [(distance, player) for distance, player in nearby if distance <= maximum]
+                         for p in players if self.overhead or self.temporal or p["team"] in ("A", "B")), key=lambda pair: pair[0])
+        def plausible(distance: float, player: dict) -> bool:
+            box = player.get("box")
+            if not self.temporal or self.overhead or not box or box[3] - box[1] >= height * .42:
+                return distance <= maximum
+            return distance <= min(maximum, (box[3] - box[1]) * .53)
+
+        nearby = [(distance, player) for distance, player in nearby if plausible(distance, player)]
         if not nearby:
             self.current, self.candidate, self.count = "unknown", None, 0
             return "unknown", "no_nearby_verified_team"
@@ -191,7 +241,7 @@ class PossessionState:
         if observed is None:
             self.current, self.candidate, self.count = "unknown", None, 0
             return "unknown", "nearest_player_team_unknown"
-        opponent = next((distance for distance, player in nearby if player["team"] != observed), None)
+        opponent = next((distance for distance, player in nearby if player["team"] != observed and (not self.temporal or player["team"] is not None)), None)
         if opponent is not None and opponent - nearby[0][0] < maximum * 0.15:
             self.current, self.candidate, self.count = "contested", None, 0
             return "contested", "opposing_players_near_ball"
@@ -274,6 +324,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     stride = int(params["frame_stride"])
     sample_seconds = stride / fps
     overhead = params.get("camera_view") == "overhead_sunlit"
+    temporal = params.get("cv_evidence_mode") == "temporal"
     aerial_ball = AerialBallEvidence() if overhead else None
     release_anchor: Blob | None = None
     pending_release: Blob | None = None
@@ -286,11 +337,12 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
     writer = None
     ball_memory = BallMemory(params["missing_ball_grace_frames"])
     possession = PossessionState(params["possession_distance_fraction"],
-                                 params["confirmation_frames"], params["missing_ball_grace_frames"], overhead)
+                                 params["confirmation_frames"], params["missing_ball_grace_frames"], overhead, temporal)
     colors = {"A": _rgb(team_colors[0]), "B": _rgb(team_colors[1])}
     allow_pale = any(min(color) > 160 and max(color) - min(color) < 50 for color in colors.values())
     team_votes: dict[int, Counter] = {}
     recent_close_kit: dict[int, deque[tuple[int, str | None]]] = {}
+    temporal_team_evidence: dict[int, TeamEvidence] = {}
     previous_scene = None
     track_offset = 0
     last_track_id = 0
@@ -311,13 +363,14 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 tracker.reset()
                 track_offset = last_track_id
                 team_votes.clear()
+                temporal_team_evidence.clear()
                 recent_close_kit.clear()
                 ball_memory = BallMemory(params["missing_ball_grace_frames"])
                 release_anchor = pending_release = None
                 if overhead:
                     aerial_ball = AerialBallEvidence()
                 possession = PossessionState(params["possession_distance_fraction"],
-                                             params["confirmation_frames"], params["missing_ball_grace_frames"], overhead)
+                                             params["confirmation_frames"], params["missing_ball_grace_frames"], overhead, temporal)
             threshold = min(params["player_confidence"], params["ball_confidence"])
             result = model.predict(frame, conf=threshold, imgsz=params["image_size"], device=device, verbose=False)[0]
             players, candidates = [], []
@@ -336,7 +389,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                 # ByteTrack handles people only. Its track thresholds would discard many
                 # weak, small ball detections; those stay in the raw detector output.
                 cpu_boxes = boxes.cpu().numpy()
-                person_mask = np.array([names.get(int(cls), "") in ("red_team", "white_team", "person")
+                person_mask = np.array([names.get(int(cls), "") in ("red_team", "white_team", "person", "player", "goalkeeper", "goalkeepers")
                                         and float(conf) >= params["player_confidence"]
                                         for cls, conf in zip(cpu_boxes.cls, cpu_boxes.conf)], dtype=bool)
                 tracking_boxes = cpu_boxes[person_mask]
@@ -356,24 +409,36 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
                     else:
                         color = _jersey_rgb(frame, box, allow_pale)
                         team = classify_team(color, colors, params["team_color_distance"])
-                    votes = team_votes.setdefault(track_id, Counter())
-                    if team:
-                        votes[team] += 1
-                    if not overhead and (box[3] - box[1]) >= h * .42:
-                        recent = recent_close_kit.setdefault(track_id, deque(maxlen=12))
-                        recent.append((processed, team))
-                        limit = fps / stride * .4
-                        visible_teams = [
-                            label for index, label in recent if processed - index <= limit and label is not None
-                        ]
-                        if team is None and len(visible_teams) >= 2 and len(set(visible_teams)) == 1:
-                            team = visible_teams[-1]
-                    if votes and votes.most_common(1)[0][1] >= 3:
-                        team = votes.most_common(1)[0][0]
+                    if label in ("goalkeeper", "goalkeepers"):
+                        team = None
+                    elif temporal and not overhead:
+                        if allow_pale:
+                            team = _pale_team(frame, box, colors) or team
+                        if track_id not in temporal_team_evidence:
+                            temporal_team_evidence[track_id] = TeamEvidence()
+                        team = temporal_team_evidence[track_id].update(source_frame / fps, team)
+                    else:
+                        votes = team_votes.setdefault(track_id, Counter())
+                        if team:
+                            votes[team] += 1
+                        if not overhead and (box[3] - box[1]) >= h * .42:
+                            recent = recent_close_kit.setdefault(track_id, deque(maxlen=12))
+                            recent.append((processed, team))
+                            limit = fps / stride * .4
+                            visible_teams = [
+                                label for index, label in recent if processed - index <= limit and label is not None
+                            ]
+                            if team is None and len(visible_teams) >= 2 and len(set(visible_teams)) == 1:
+                                team = visible_teams[-1]
+                        if votes and votes.most_common(1)[0][1] >= 3:
+                            team = votes.most_common(1)[0][0]
                     players.append({"track_id": track_id, "team": team, "class": label,
                                     "confidence": None if overhead else round(float(confidence), 4), "box": box,
                                     "source": "overhead_shadow" if overhead else model_id,
                                     "foot_x": (box[0]+box[2])/2, "foot_y": (box[1]+box[3])/2 if overhead else box[3]})
+            if temporal and temporal_team_evidence:
+                for removed in tracker.removed_stracks[-50:]:
+                    temporal_team_evidence.pop(removed.track_id + track_offset, None)
             ball = ball_memory.update(processed, candidates, w, h, model_id)
             if overhead and aerial_ball is not None:
                 moving = aerial_ball.observe(frame, players, 1 - params.get("overhead_right_exclusion", 0),
@@ -408,7 +473,7 @@ def analyze_match(video: Path, output_dir: Path, params: dict, team_colors: tupl
             if ball["source"] == "close_release_motion":
                 # A ball moving freely after contact is not player control.
                 possession = PossessionState(params["possession_distance_fraction"],
-                                             params["confirmation_frames"], params["missing_ball_grace_frames"])
+                                             params["confirmation_frames"], params["missing_ball_grace_frames"], temporal=temporal)
                 state, reason = "unknown", "ball_in_release"
             else:
                 state, reason = possession.update(ball, players, w, h, params["ball_association_confidence"])

@@ -13,15 +13,18 @@ import time
 import zipfile
 import zlib
 
+import cv2
+import numpy as np
 import requests
 
 SIZE = 9575523385
 URL = "https://huggingface.co/datasets/SoccerNet/SN-Tracking-2023/resolve/main/train.zip"
 WORK = Path("/kaggle/working")
 DATA = Path("/tmp/matchvision-snmot-pilot")
-SEQUENCES = ((60, 4, "train", 16), (75, 4, "train", 124), (110, 6, "train", 125),
-             (154, 9, "val", 134))
-COUNT = 26
+SEQUENCES = ((60, 4, "train", 16), (64, 4, "train", 350), (72, 4, "train", 350), (75, 4, "train", 124),
+             (100, 6, "train", 325), (106, 6, "train", 355), (110, 6, "train", 125), (113, 6, "train", 370),
+             (154, 9, "val", 134), (160, 9, "val", 360))
+COUNT = 24
 
 
 class RemoteZip(io.RawIOBase):
@@ -63,6 +66,38 @@ class RemoteZip(io.RawIOBase):
         return payload
 
 
+def write_examples(split, name, payload, labels, frame):
+    image = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_COLOR)
+    h, w = image.shape[:2]
+    windows = [("", 0, 0, w, h)]
+    ball = next((entry for entry in labels if entry[0] == 1), None)
+    if ball is not None:
+        _, x1, y1, x2, y2 = ball
+        x = int((x1+x2)/2)
+        y = int((y1+y2)/2)
+        # Jitter the crop centre so the network sees ball locations throughout the patch.
+        side = 640
+        left = max(0, min(w-side, x-320+(frame*97)%421-210))
+        top = max(0, min(h-side, y-320+(frame*51)%421-210))
+        windows.append(("_ball", left, top, side, side))
+        if frame % 3 == 0:
+            opposite = w-side if x < w/2 else 0
+            windows.append(("_context", opposite, top, side, side))
+    for suffix, left, top, width, height in windows:
+        lines = []
+        for category, x1, y1, x2, y2 in labels:
+            a, b = max(0, x1-left), max(0, y1-top)
+            c, d = min(width, x2-left), min(height, y2-top)
+            if c > a and d > b and (c-a)*(d-b) >= .40*(x2-x1)*(y2-y1):
+                lines.append(f"{category} {(a+c)/(2*width):.7f} {(b+d)/(2*height):.7f} {(c-a)/width:.7f} {(d-b)/height:.7f}")
+        img_path = DATA/"images"/split/f"{name}{suffix}.jpg"
+        if not suffix:
+            img_path.write_bytes(payload)
+        elif not cv2.imwrite(str(img_path), image[top:top+height, left:left+width]):
+            raise IOError("Could not write a ball-aware crop")
+        (DATA/"labels"/split/f"{name}{suffix}.txt").write_text("\n".join(lines))
+
+
 def sample(spec):
     sequence, match, split, first = spec
     prefix = f"train/SNMOT-{sequence:03}"
@@ -90,7 +125,7 @@ def sample(spec):
             x1, x2 = max(0, x), min(1920, x+w)
             y1, y2 = max(0, y), min(1080, y+h)
             if x2 > x1 and y2 > y1:
-                contents[int(frame)].append(f"{category} {(x1+x2)/3840:.7f} {(y1+y2)/2160:.7f} {(x2-x1)/1920:.7f} {(y2-y1)/1080:.7f}")
+                contents[int(frame)].append((category, x1, y1, x2, y2))
         members = [archive.getinfo(f"{prefix}/img1/{index:06}.jpg") for index in contents]
         for pos in range(0, len(members), 10):
             subset = members[pos:pos+10]
@@ -108,8 +143,7 @@ def sample(spec):
                     raise IOError("Invalid source frame checksum")
                 frame = int(Path(member.filename).stem)
                 basename = f"{sequence:03}_{frame:06}"
-                (DATA/"images"/split/f"{basename}.jpg").write_bytes(payload)
-                (DATA/"labels"/split/f"{basename}.txt").write_text("\n".join(contents[frame]))
+                write_examples(split, basename, payload, contents[frame], frame)
         print(f"Match {match}, {split} {sequence}: {COUNT} frames, {archive.fp.transferred} bytes", flush=True)
 
 
@@ -127,10 +161,12 @@ def main():
             (DATA/folder/split).mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(sample, SEQUENCES))
+    counts = {split: len(list((DATA/"images"/split).glob("*.jpg"))) for split in ("train", "val")}
+    print(f"Images including crops: {counts}", flush=True)
     config = DATA/"dataset.yaml"
     config.write_text(f"path: {DATA}\ntrain: images/train\nval: images/val\nnames: [person, ball, referee]\n")
-    options = dict(data=str(config), epochs=6, imgsz=960, batch=8, workers=2, device=0, seed=42,
-                   project="/tmp/matchvision-cv-run", name="soccernet_pilot", cache=False, plots=False)
+    options = dict(data=str(config), epochs=18, imgsz=960, batch=8, workers=2, device=0, seed=42,
+                   project="/tmp/matchvision-cv-run", name="soccernet_pilot", cache=False, plots=False, mosaic=.45, close_mosaic=5)
     model = YOLO("yolo11n.pt")
     model.train(**options)
     best = Path(model.trainer.best)
@@ -140,7 +176,7 @@ def main():
     for name in ("results.csv", "args.yaml"):
         shutil.copy2(best.parent.parent/name, WORK/name)
     evidence = {"gpu": gpu, "wall_seconds": time.monotonic()-begin, "source": URL,
-                "archive_bytes": SIZE, "sequences": SEQUENCES, "frames_per_sequence": COUNT,
+                "archive_bytes": SIZE, "image_counts": counts, "sequences": SEQUENCES, "frames_per_sequence": COUNT,
                 "sha256": hashlib.sha256(best.read_bytes()).hexdigest()}
     (WORK/"training-evidence.json").write_text(json.dumps(evidence, indent=2))
     print(json.dumps(evidence), flush=True)

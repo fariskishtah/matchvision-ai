@@ -1,0 +1,17 @@
+{
+  "baseline_commit": "488cc48",
+  "source": "SoccerNet SN-Tracking-2023 official test.zip",
+  "fps": 25,
+  "stride": 2,
+  "image_size": 1280,
+  "processing_width": 1920,
+  "player_confidence": 0.25,
+  "ball_confidence": 0.12,
+  "ball_center_tolerance_px": 12,
+  "shot_tolerance_seconds": 0.5,
+  "excerpts": {
+    "130": {"match": 7, "first": 345, "stop": 425, "action": "Shots off target", "event_seconds": 1.472},
+    "145": {"match": 8, "first": 116, "stop": 196, "action": "Corner", "event_seconds": 1.584},
+    "196": {"match": 11, "first": 121, "stop": 201, "action": "Clearance", "event_seconds": 1.606}
+  }
+}

@@ -8,6 +8,7 @@ ANALYSIS_PROFILES = {
     "quick": {"image_size": 640, "max_width": 960, "frame_stride": 4},
     "standard": {},
     "high_detail": {"image_size": 1600, "max_width": 1920, "frame_stride": 2},
+    "evidence_review": {"cv_evidence_mode": "temporal"},
     "review_first": {"image_size": 960, "max_width": 1280, "frame_stride": 1},
 }
 
@@ -23,6 +24,13 @@ MODELS = {
         "path": ROOT / "models/detector_pilot_v4/best.pt", "classes": ["Ball", "Red_Team", "White_Team"],
         "source": "Private Kaggle T4 run", "license": "Underlying video rights unresolved",
         "note": "12 test images skipped in original evaluation",
+    },
+    "soccernet_broadcast": {
+        "name": "SoccerNet broadcast pilot", "purpose": "11-a-side broadcast players and tentative ball candidates",
+        "path": ROOT / "models/detector_snmot_ball/best.pt", "classes": ["person", "ball", "referee"],
+        "source": "Private Kaggle Tesla T4, SoccerNet Tracking 2023 research subset, version 2",
+        "license": "Local research use; retain SoccerNet terms and base checkpoint license",
+        "note": "Higher player recall on 3 held-out broadcasts. Ball recall remains low and depends on the view.",
     },
     "generic_coco": {
         "name": "Generic COCO baseline", "purpose": "Person and sports-ball baseline",

@@ -72,7 +72,7 @@ def params_for_match(match: dict, overrides: dict | None = None) -> dict:
     params.update(overrides or {})
     params["profile"] = profile
     params["device"] = params.get("device", "cpu")
-    params["pipeline_version"] = "4"
+    params["pipeline_version"] = "5"
     if params["model"] not in MODELS or not MODELS[params["model"]]["path"].is_file():
         raise HTTPException(422, "Selected model checkpoint is not installed")
     start = float(params.get("start_seconds", 0))
@@ -268,7 +268,7 @@ class AnalyzeRequest(BaseModel):
     camera_view: Literal["standard", "overhead_sunlit"] | None = None
     overhead_right_exclusion: float | None = Field(default=None, ge=0, le=.5)
     model: str | None = None
-    profile: Literal["quick", "standard", "high_detail", "review_first"] | None = None
+    profile: Literal["quick", "standard", "high_detail", "review_first", "evidence_review"] | None = None
     device: Literal["cpu", "mps"] | None = None
     start_seconds: float | None = None
     end_seconds: float | None = None
@@ -691,15 +691,32 @@ def _safe_artifact(match_id: str, kind: str, job_id: str | None = None) -> Path:
     return path
 
 
-def _reviewed_artifact(match_id: str) -> Path:
-    run = latest_job(match_id, completed=True)
+def _reviewed_artifact(match_id: str, revision: str | None = None) -> Path:
+    requested = None
+    if revision is not None:
+        identity = re.fullmatch(r"([0-9a-f]{32})-([0-9a-f]{12})", revision)
+        if identity is None:
+            raise HTTPException(422, "Invalid annotated video revision")
+        run_id, requested = identity.groups()
+        run = one("SELECT * FROM jobs WHERE id=? AND match_id=? AND status='completed'", (run_id, match_id))
+        if run:
+            run["params"] = json.loads(run["params"])
+    else:
+        run = latest_job(match_id, completed=True)
     if not run:
         raise HTTPException(404, "Annotated video is not ready")
     raw = _safe_artifact(match_id, "annotated", run["id"])
     corrections = _possession_reviews(match_id)
+    key = hashlib.sha256(json.dumps(corrections, sort_keys=True).encode()).hexdigest()[:12]
+    if requested and requested != key:
+        if requested == hashlib.sha256(b"[]").hexdigest()[:12]:
+            return raw
+        cached = raw.parent / f"reviewed_{requested}.mp4"
+        if cached.is_file():
+            return cached
+        raise HTTPException(404, "This annotated video revision is no longer cached")
     if not corrections:
         return raw
-    key = hashlib.sha256(json.dumps(corrections, sort_keys=True).encode()).hexdigest()[:12]
     destination = raw.parent / f"reviewed_{key}.mp4"
     if not destination.is_file():
         temporary = raw.parent / f".reviewed_{key}_{new_id()}.mp4"
@@ -714,8 +731,9 @@ def _reviewed_artifact(match_id: str) -> Path:
 
 
 @app.get("/api/matches/{match_id}/video/{kind}")
-def video_asset(match_id: str, kind: Literal["original", "annotated", "raw_annotated"]) -> FileResponse:
-    path = (_reviewed_artifact(match_id) if kind == "annotated" else
+def video_asset(match_id: str, kind: Literal["original", "annotated", "raw_annotated"],
+                revision: str | None = None) -> FileResponse:
+    path = (_reviewed_artifact(match_id, revision) if kind == "annotated" else
             _safe_artifact(match_id, "annotated" if kind == "raw_annotated" else "original"))
     return FileResponse(path, media_type="video/mp4")
 

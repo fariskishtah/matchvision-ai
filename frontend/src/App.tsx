@@ -177,6 +177,7 @@ function UploadPage({ settings, onCreated, onError }: { settings: SettingsRespon
     <option value="quick">Quick · 640 px, every 4th frame</option>
     <option value="standard">Standard · saved settings</option>
     <option value="high_detail">High detail · 1600 px, every 2nd frame</option>
+    <option value="evidence_review">Temporal evidence review · conservative team and possession</option>
     <option value="review_first">Review first · 960 px, every frame</option>
   </select></label>
   <label>Camera view<select value={cameraView} onChange={e => setCameraView(e.target.value)}>
