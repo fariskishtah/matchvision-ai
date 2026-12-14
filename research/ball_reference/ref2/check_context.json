@@ -1,0 +1,1006 @@
+{
+ "laliga_584": [
+  {
+   "i": 0,
+   "support": 5,
+   "score": 0.071
+  }
+ ],
+ "laliga_8086": [
+  {
+   "i": 5,
+   "support": 4,
+   "score": 0.199
+  },
+  {
+   "i": 0,
+   "support": 3,
+   "score": 0.454
+  },
+  {
+   "i": 6,
+   "support": 1,
+   "score": 0.176
+  },
+  {
+   "i": 7,
+   "support": 1,
+   "score": 0.169
+  },
+  {
+   "i": 8,
+   "support": 1,
+   "score": 0.135
+  },
+  {
+   "i": 1,
+   "support": 0,
+   "score": 0.422
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.325
+  },
+  {
+   "i": 3,
+   "support": 0,
+   "score": 0.286
+  },
+  {
+   "i": 4,
+   "support": 0,
+   "score": 0.207
+  },
+  {
+   "i": 9,
+   "support": 0,
+   "score": 0.134
+  },
+  {
+   "i": 10,
+   "support": 0,
+   "score": 0.133
+  },
+  {
+   "i": 11,
+   "support": 0,
+   "score": 0.105
+  }
+ ],
+ "laliga_10550": [
+  {
+   "i": 1,
+   "support": 10,
+   "score": 0.203
+  },
+  {
+   "i": 0,
+   "support": 7,
+   "score": 0.342
+  },
+  {
+   "i": 6,
+   "support": 7,
+   "score": 0.059
+  },
+  {
+   "i": 2,
+   "support": 6,
+   "score": 0.196
+  },
+  {
+   "i": 3,
+   "support": 6,
+   "score": 0.125
+  },
+  {
+   "i": 7,
+   "support": 5,
+   "score": 0.038
+  },
+  {
+   "i": 10,
+   "support": 3,
+   "score": 0.023
+  },
+  {
+   "i": 8,
+   "support": 2,
+   "score": 0.036
+  },
+  {
+   "i": 4,
+   "support": 1,
+   "score": 0.071
+  },
+  {
+   "i": 11,
+   "support": 1,
+   "score": 0.022
+  },
+  {
+   "i": 5,
+   "support": 0,
+   "score": 0.066
+  },
+  {
+   "i": 9,
+   "support": 0,
+   "score": 0.024
+  }
+ ],
+ "laliga_10810": [
+  {
+   "i": 0,
+   "support": 7,
+   "score": 0.272
+  },
+  {
+   "i": 1,
+   "support": 0,
+   "score": 0.249
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.025
+  },
+  {
+   "i": 3,
+   "support": 0,
+   "score": 0.022
+  }
+ ],
+ "dortmund_768": [
+  {
+   "i": 0,
+   "support": 2,
+   "score": 0.081
+  },
+  {
+   "i": 4,
+   "support": 2,
+   "score": 0.021
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.031
+  },
+  {
+   "i": 2,
+   "support": 1,
+   "score": 0.028
+  },
+  {
+   "i": 3,
+   "support": 0,
+   "score": 0.024
+  }
+ ],
+ "dortmund_1264": [
+  {
+   "i": 0,
+   "support": 8,
+   "score": 0.066
+  },
+  {
+   "i": 1,
+   "support": 8,
+   "score": 0.05
+  },
+  {
+   "i": 3,
+   "support": 4,
+   "score": 0.021
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.024
+  }
+ ],
+ "dortmund_1540": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.148
+  },
+  {
+   "i": 1,
+   "support": 4,
+   "score": 0.039
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.022
+  }
+ ],
+ "dortmund_2408": [
+  {
+   "i": 0,
+   "support": 3,
+   "score": 0.03
+  }
+ ],
+ "dortmund_2888": [
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.039
+  }
+ ],
+ "dortmund_3368": [
+  {
+   "i": 7,
+   "support": 3,
+   "score": 0.091
+  },
+  {
+   "i": 4,
+   "support": 2,
+   "score": 0.109
+  },
+  {
+   "i": 9,
+   "support": 2,
+   "score": 0.053
+  },
+  {
+   "i": 10,
+   "support": 2,
+   "score": 0.045
+  },
+  {
+   "i": 11,
+   "support": 2,
+   "score": 0.042
+  },
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.173
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.156
+  },
+  {
+   "i": 2,
+   "support": 1,
+   "score": 0.156
+  },
+  {
+   "i": 3,
+   "support": 1,
+   "score": 0.115
+  },
+  {
+   "i": 8,
+   "support": 1,
+   "score": 0.071
+  },
+  {
+   "i": 5,
+   "support": 0,
+   "score": 0.102
+  },
+  {
+   "i": 6,
+   "support": 0,
+   "score": 0.097
+  }
+ ],
+ "chelsea_228": [
+  {
+   "i": 0,
+   "support": 6,
+   "score": 0.08
+  }
+ ],
+ "chelsea_1264": [
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.023
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.024
+  }
+ ],
+ "chelsea_1780": [
+  {
+   "i": 0,
+   "support": 8,
+   "score": 0.092
+  }
+ ],
+ "chelsea_2724": [
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.075
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.041
+  }
+ ],
+ "chelsea_5952": [
+  {
+   "i": 1,
+   "support": 5,
+   "score": 0.073
+  },
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.178
+  },
+  {
+   "i": 2,
+   "support": 1,
+   "score": 0.032
+  }
+ ],
+ "chelsea_7172": [],
+ "chelsea_7464": [
+  {
+   "i": 3,
+   "support": 1,
+   "score": 0.1
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.202
+  },
+  {
+   "i": 1,
+   "support": 0,
+   "score": 0.165
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.15
+  },
+  {
+   "i": 4,
+   "support": 0,
+   "score": 0.067
+  },
+  {
+   "i": 5,
+   "support": 0,
+   "score": 0.046
+  }
+ ],
+ "clasico_1564": [
+  {
+   "i": 1,
+   "support": 6,
+   "score": 0.125
+  },
+  {
+   "i": 0,
+   "support": 4,
+   "score": 0.235
+  },
+  {
+   "i": 2,
+   "support": 4,
+   "score": 0.085
+  },
+  {
+   "i": 3,
+   "support": 2,
+   "score": 0.057
+  },
+  {
+   "i": 4,
+   "support": 2,
+   "score": 0.024
+  },
+  {
+   "i": 5,
+   "support": 0,
+   "score": 0.021
+  }
+ ],
+ "clasico_2144": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.404
+  },
+  {
+   "i": 1,
+   "support": 7,
+   "score": 0.033
+  }
+ ],
+ "clasico_2692": [
+  {
+   "i": 1,
+   "support": 7,
+   "score": 0.253
+  },
+  {
+   "i": 0,
+   "support": 6,
+   "score": 0.462
+  },
+  {
+   "i": 3,
+   "support": 5,
+   "score": 0.098
+  },
+  {
+   "i": 4,
+   "support": 4,
+   "score": 0.055
+  },
+  {
+   "i": 6,
+   "support": 3,
+   "score": 0.03
+  },
+  {
+   "i": 5,
+   "support": 2,
+   "score": 0.032
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.154
+  }
+ ],
+ "clasico_7448": [
+  {
+   "i": 0,
+   "support": 7,
+   "score": 0.039
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.033
+  }
+ ],
+ "clasico_7888": [
+  {
+   "i": 0,
+   "support": 5,
+   "score": 0.195
+  },
+  {
+   "i": 2,
+   "support": 5,
+   "score": 0.024
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.027
+  }
+ ],
+ "clasico_8264": [
+  {
+   "i": 1,
+   "support": 10,
+   "score": 0.21
+  },
+  {
+   "i": 2,
+   "support": 8,
+   "score": 0.135
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.301
+  },
+  {
+   "i": 3,
+   "support": 0,
+   "score": 0.077
+  }
+ ],
+ "efl_2392": [
+  {
+   "i": 1,
+   "support": 5,
+   "score": 0.053
+  },
+  {
+   "i": 4,
+   "support": 3,
+   "score": 0.022
+  },
+  {
+   "i": 5,
+   "support": 1,
+   "score": 0.02
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.065
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.052
+  },
+  {
+   "i": 3,
+   "support": 0,
+   "score": 0.027
+  }
+ ],
+ "efl_5830": [
+  {
+   "i": 1,
+   "support": 8,
+   "score": 0.055
+  },
+  {
+   "i": 10,
+   "support": 8,
+   "score": 0.02
+  },
+  {
+   "i": 0,
+   "support": 5,
+   "score": 0.067
+  },
+  {
+   "i": 2,
+   "support": 5,
+   "score": 0.051
+  },
+  {
+   "i": 7,
+   "support": 5,
+   "score": 0.026
+  },
+  {
+   "i": 3,
+   "support": 4,
+   "score": 0.028
+  },
+  {
+   "i": 4,
+   "support": 1,
+   "score": 0.028
+  },
+  {
+   "i": 5,
+   "support": 1,
+   "score": 0.026
+  },
+  {
+   "i": 8,
+   "support": 1,
+   "score": 0.022
+  },
+  {
+   "i": 9,
+   "support": 1,
+   "score": 0.02
+  },
+  {
+   "i": 6,
+   "support": 0,
+   "score": 0.026
+  }
+ ],
+ "efl_7620": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.475
+  },
+  {
+   "i": 1,
+   "support": 10,
+   "score": 0.388
+  },
+  {
+   "i": 9,
+   "support": 10,
+   "score": 0.029
+  },
+  {
+   "i": 10,
+   "support": 10,
+   "score": 0.028
+  },
+  {
+   "i": 2,
+   "support": 9,
+   "score": 0.23
+  },
+  {
+   "i": 5,
+   "support": 9,
+   "score": 0.064
+  },
+  {
+   "i": 7,
+   "support": 9,
+   "score": 0.058
+  },
+  {
+   "i": 3,
+   "support": 8,
+   "score": 0.138
+  },
+  {
+   "i": 4,
+   "support": 7,
+   "score": 0.119
+  },
+  {
+   "i": 6,
+   "support": 3,
+   "score": 0.059
+  },
+  {
+   "i": 8,
+   "support": 0,
+   "score": 0.036
+  }
+ ],
+ "efl_10744": [
+  {
+   "i": 1,
+   "support": 2,
+   "score": 0.085
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.089
+  }
+ ],
+ "efl_24066": [
+  {
+   "i": 1,
+   "support": 3,
+   "score": 0.03
+  },
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.036
+  }
+ ],
+ "egypt_2434": [
+  {
+   "i": 0,
+   "support": 8,
+   "score": 0.024
+  }
+ ],
+ "egypt_4458": [
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.609
+  }
+ ],
+ "egypt_8382": [],
+ "egypt_9866": [
+  {
+   "i": 1,
+   "support": 8,
+   "score": 0.099
+  },
+  {
+   "i": 3,
+   "support": 8,
+   "score": 0.025
+  },
+  {
+   "i": 0,
+   "support": 2,
+   "score": 0.333
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.046
+  }
+ ],
+ "egypt_12058": [
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.051
+  }
+ ],
+ "egypt_12864": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.874
+  },
+  {
+   "i": 1,
+   "support": 7,
+   "score": 0.091
+  }
+ ],
+ "egypt_16684": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.365
+  },
+  {
+   "i": 2,
+   "support": 10,
+   "score": 0.19
+  },
+  {
+   "i": 1,
+   "support": 9,
+   "score": 0.33
+  },
+  {
+   "i": 3,
+   "support": 3,
+   "score": 0.036
+  }
+ ],
+ "egypt_17992": [
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.057
+  },
+  {
+   "i": 1,
+   "support": 0,
+   "score": 0.025
+  }
+ ],
+ "caf_2342": [
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.036
+  }
+ ],
+ "caf_6444": [
+  {
+   "i": 3,
+   "support": 1,
+   "score": 0.032
+  },
+  {
+   "i": 0,
+   "support": 0,
+   "score": 0.388
+  },
+  {
+   "i": 1,
+   "support": 0,
+   "score": 0.246
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.039
+  }
+ ],
+ "ucl_254": [
+  {
+   "i": 1,
+   "support": 10,
+   "score": 0.203
+  },
+  {
+   "i": 0,
+   "support": 7,
+   "score": 0.716
+  },
+  {
+   "i": 5,
+   "support": 4,
+   "score": 0.023
+  },
+  {
+   "i": 3,
+   "support": 1,
+   "score": 0.087
+  },
+  {
+   "i": 4,
+   "support": 1,
+   "score": 0.077
+  },
+  {
+   "i": 2,
+   "support": 0,
+   "score": 0.159
+  }
+ ],
+ "ucl_1584": [
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.113
+  },
+  {
+   "i": 1,
+   "support": 1,
+   "score": 0.024
+  }
+ ],
+ "ucl_5756": [
+  {
+   "i": 0,
+   "support": 6,
+   "score": 0.748
+  },
+  {
+   "i": 1,
+   "support": 6,
+   "score": 0.555
+  },
+  {
+   "i": 2,
+   "support": 6,
+   "score": 0.482
+  },
+  {
+   "i": 5,
+   "support": 6,
+   "score": 0.078
+  },
+  {
+   "i": 6,
+   "support": 4,
+   "score": 0.063
+  },
+  {
+   "i": 4,
+   "support": 3,
+   "score": 0.156
+  },
+  {
+   "i": 3,
+   "support": 1,
+   "score": 0.453
+  },
+  {
+   "i": 7,
+   "support": 0,
+   "score": 0.026
+  }
+ ],
+ "ucl_8300": [
+  {
+   "i": 0,
+   "support": 10,
+   "score": 0.233
+  },
+  {
+   "i": 4,
+   "support": 10,
+   "score": 0.101
+  },
+  {
+   "i": 5,
+   "support": 10,
+   "score": 0.073
+  },
+  {
+   "i": 6,
+   "support": 8,
+   "score": 0.064
+  },
+  {
+   "i": 1,
+   "support": 7,
+   "score": 0.157
+  },
+  {
+   "i": 7,
+   "support": 5,
+   "score": 0.051
+  },
+  {
+   "i": 2,
+   "support": 3,
+   "score": 0.112
+  },
+  {
+   "i": 3,
+   "support": 2,
+   "score": 0.109
+  },
+  {
+   "i": 9,
+   "support": 2,
+   "score": 0.023
+  },
+  {
+   "i": 8,
+   "support": 1,
+   "score": 0.027
+  }
+ ],
+ "ucl_9026": [
+  {
+   "i": 1,
+   "support": 10,
+   "score": 0.232
+  },
+  {
+   "i": 2,
+   "support": 10,
+   "score": 0.127
+  },
+  {
+   "i": 3,
+   "support": 10,
+   "score": 0.085
+  },
+  {
+   "i": 7,
+   "support": 9,
+   "score": 0.055
+  },
+  {
+   "i": 6,
+   "support": 8,
+   "score": 0.058
+  },
+  {
+   "i": 5,
+   "support": 7,
+   "score": 0.059
+  },
+  {
+   "i": 10,
+   "support": 7,
+   "score": 0.037
+  },
+  {
+   "i": 8,
+   "support": 6,
+   "score": 0.05
+  },
+  {
+   "i": 4,
+   "support": 5,
+   "score": 0.082
+  },
+  {
+   "i": 9,
+   "support": 2,
+   "score": 0.044
+  },
+  {
+   "i": 0,
+   "support": 1,
+   "score": 0.287
+  },
+  {
+   "i": 11,
+   "support": 1,
+   "score": 0.035
+  }
+ ]
+}

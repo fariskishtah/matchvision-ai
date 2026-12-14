@@ -31,3 +31,11 @@ tmp/
 
 # Local progress reports (contain broadcast stills)
 reports/
+
+# Research outputs (detections, frames, benchmark caches)
+research/**/window_*.json
+research/**/snbench_cache/
+research/**/track_fill.json
+research/**/*.jpg
+research/**/*.png
+research/**/*.pkl

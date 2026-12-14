@@ -1,0 +1,18 @@
+{
+ "_note": "Ball reference, labelled by eye (Claude) from candidate sheets and full-resolution crops, 9 Dec 2026. ball: candidate index or {x,y,size} in source pixels for a visible ball no detector proposed; null when no ball is visible; 'unclear' frames are excluded. ignore: candidates that are other balls or the penalty spot under the ball.",
+ "laliga_790": {"ball": 0, "ignore": [4]}, "laliga_1186": {"ball": 1}, "laliga_2470": {"ball": 0}, "laliga_3594": {"ball": null},
+ "laliga_5592": {"ball": 0}, "laliga_6278": {"ball": 0}, "laliga_6756": {"ball": 1, "ignore": [8, 10]}, "laliga_8770": {"ball": 1},
+ "laliga_9236": {"ball": null}, "laliga_10040": {"ball": 0}, "laliga_11308": {"ball": null}, "laliga_14210": {"ball": 1},
+ "egypt_494": {"ball": 12}, "egypt_1944": {"ball": 2}, "egypt_3188": {"ball": null}, "egypt_3702": {"ball": null},
+ "egypt_4174": {"ball": 2}, "egypt_4728": {"ball": 8, "ignore": [2, 3, 13]}, "egypt_5580": {"ball": 1}, "egypt_8100": {"ball": 4},
+ "egypt_10672": {"ball": 5}, "egypt_14556": {"ball": 4}, "egypt_16216": {"ball": null}, "egypt_17508": {"ball": 0},
+ "ucl_8": "unclear", "ucl_576": {"ball": 7, "ignore": [2]}, "ucl_1362": "unclear", "ucl_2530": {"ball": 3}, "ucl_3368": "unclear",
+ "ucl_4216": {"ball": null}, "ucl_6050": {"ball": 2}, "ucl_6900": {"ball": 4}, "ucl_7960": "unclear", "ucl_8774": {"ball": 1},
+ "ucl_9736": {"ball": 2}, "ucl_10440": {"ball": 2},
+ "caf_484": {"ball": 3}, "caf_1650": {"ball": {"x": 697, "y": 393, "size": 12}}, "caf_2990": "unclear", "caf_3648": "unclear",
+ "caf_4116": {"ball": 7}, "caf_4760": {"ball": {"x": 1258, "y": 242, "size": 10}}, "caf_6954": "unclear", "caf_7688": "unclear",
+ "caf_8316": "unclear", "caf_10196": {"ball": 2}, "caf_11246": {"ball": {"x": 228, "y": 977, "size": 14}}, "caf_12218": "unclear",
+ "efl_754": {"ball": {"x": 270, "y": 897, "size": 60}, "ignore": [8]}, "efl_1688": {"ball": 3}, "efl_6334": {"ball": 2, "ignore": [7]},
+ "efl_8150": {"ball": 6}, "efl_9486": "unclear", "efl_12518": {"ball": 3}, "efl_17236": {"ball": null}, "efl_19446": {"ball": 6},
+ "efl_20910": {"ball": null}, "efl_27492": {"ball": {"x": 468, "y": 430, "size": 18}, "ignore": [2]}, "efl_28976": {"ball": 3}, "efl_29992": {"ball": 0}
+}
