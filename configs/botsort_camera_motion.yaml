@@ -1,0 +1,14 @@
+# BoT-SORT with global motion compensation (sparse optical flow), no re-identification network.
+# On 40 s of old SD footage it showed 78% of detected players (ByteTrack 56%); on LaLiga 93% (87%).
+tracker_type: botsort
+track_high_thresh: 0.05
+track_low_thresh: 0.01
+new_track_thresh: 0.05
+track_buffer: 20
+match_thresh: 0.9
+fuse_score: true
+gmc_method: sparseOptFlow
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: false
+model: auto

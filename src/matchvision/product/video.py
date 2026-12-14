@@ -9,10 +9,12 @@ import subprocess
 import cv2
 
 from .ball_recovery import ball_overlay_label
+from .overlay import draw_banner
 
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
-MAX_UPLOAD_BYTES = 2 * 1024**3
+# Full 1080p broadcasts are typically 3-8 GB.
+MAX_UPLOAD_BYTES = 12 * 1024**3
 MIN_FREE_BYTES = 2 * 1024**3
 
 
@@ -48,7 +50,7 @@ def probe_video(path: Path) -> dict:
 def check_storage(directory: Path, incoming_bytes: int) -> None:
     free = shutil.disk_usage(directory).free
     if incoming_bytes > MAX_UPLOAD_BYTES:
-        raise VideoError("Video exceeds the 2 GiB local upload limit")
+        raise VideoError("Video exceeds the 12 GiB local upload limit")
     if free - incoming_bytes < MIN_FREE_BYTES:
         raise VideoError("Insufficient free disk space; keep at least 2 GiB available")
 
@@ -97,10 +99,11 @@ def render_reviewed_video(source: Path, destination: Path, frames: list[dict]) -
                 break
             if index < len(frames):
                 row = frames[index]
-                cv2.rectangle(frame, (0, 0), (min(width, 540), 50), (11, 26, 36), -1)
-                ball_label = ball_overlay_label(row["ball_status"], row.get("ball_source"))
-                cv2.putText(frame, f"Possession: {row['possession']} | Ball: {ball_label}",
-                            (14, 33), cv2.FONT_HERSHEY_SIMPLEX, .7, (245, 250, 250), 2)
+                if row.get("play_state", "live") == "live" or row["possession_reason"] == "manual_review":
+                    ball_label = ball_overlay_label(row["ball_status"], row.get("ball_source"))
+                    draw_banner(frame, f"Possession: {row['possession']} | Ball: {ball_label.replace('_', ' ')}")
+                else:
+                    draw_banner(frame, "Non-play view")
             writer.write(frame)
             index += 1
     finally:

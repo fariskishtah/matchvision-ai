@@ -13,6 +13,18 @@ DATA_DIR = Path(os.environ.get("MATCHVISION_DATA_DIR", ROOT / "data/product")).r
 DB_PATH = DATA_DIR / "matchvision.sqlite3"
 
 
+# Disabling a review appends a decision without modifying its original evidence.
+POSSESSION_REVIEWS_SQL = """
+    SELECT r.id, r.new_value, COALESCE((
+        SELECT d.new_value FROM corrections d
+        WHERE d.match_id=r.match_id AND d.target_type='possession_review_status'
+          AND d.target_id=r.id ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1
+    ), 'enabled') AS review_status
+    FROM corrections r WHERE r.match_id=? AND r.target_type='possession_segment'
+    ORDER BY r.created_at,r.rowid
+"""
+
+
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH, timeout=30)
@@ -30,7 +42,7 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS matches (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, team_a TEXT NOT NULL, team_b TEXT NOT NULL,
             color_a TEXT NOT NULL, color_b TEXT NOT NULL, match_date TEXT,
-            match_type TEXT NOT NULL DEFAULT 'unknown',
+            match_type TEXT NOT NULL DEFAULT 'unknown', competition TEXT,
             original_path TEXT NOT NULL, file_name TEXT NOT NULL, file_bytes INTEGER NOT NULL,
             duration REAL NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, fps REAL NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -90,9 +102,12 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_studio_match_kind ON studio_items(match_id, kind);
         INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
         """)
+        db.execute("BEGIN IMMEDIATE")
         columns = {row[1] for row in db.execute("PRAGMA table_info(matches)")}
         if "match_type" not in columns:
             db.execute("ALTER TABLE matches ADD COLUMN match_type TEXT NOT NULL DEFAULT 'unknown'")
+        if "competition" not in columns:
+            db.execute("ALTER TABLE matches ADD COLUMN competition TEXT")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (2)")
         frame_columns = {row[1] for row in db.execute("PRAGMA table_info(analysis_frames)")}
         for name, definition in (("ball_source", "TEXT"), ("ball_candidate_count", "INTEGER"),
@@ -102,6 +117,32 @@ def init_db() -> None:
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (3)")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (4)")
         db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (5)")
+        # 6: full-match runs need ball size, the on-ball track, live-play state,
+        # resumable checkpoints, throughput and memory evidence.
+        frame_columns = {row[1] for row in db.execute("PRAGMA table_info(analysis_frames)")}
+        for name, definition in (("ball_size", "REAL"), ("controller_track", "INTEGER"),
+                                 ("play_state", "TEXT NOT NULL DEFAULT 'live'")):
+            if name not in frame_columns:
+                db.execute(f"ALTER TABLE analysis_frames ADD COLUMN {name} {definition}")
+        job_columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+        for name, definition in (("checkpoint", "TEXT"), ("eta_seconds", "REAL"),
+                                 ("frames_per_second", "REAL"), ("peak_rss_mb", "REAL"),
+                                 ("elapsed_seconds", "REAL NOT NULL DEFAULT 0"),
+                                 ("resume_count", "INTEGER NOT NULL DEFAULT 0")):
+            if name not in job_columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+        event_columns = {row[1] for row in db.execute("PRAGMA table_info(events)")}
+        for name, definition in (("shooter_track", "INTEGER"), ("shooter_number", "INTEGER"),
+                                 ("candidate_id", "TEXT"), ("run_id", "TEXT"), ("xg_source", "TEXT")):
+            if name not in event_columns:
+                db.execute(f"ALTER TABLE events ADD COLUMN {name} {definition}")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_frames_job_frame ON analysis_frames(job_id, frame_number)")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (6)")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (7)")
+        # 8: every plausible ball candidate per sample, for the offline ball tracker.
+        if "ball_candidates_json" not in {row[1] for row in db.execute("PRAGMA table_info(analysis_frames)")}:
+            db.execute("ALTER TABLE analysis_frames ADD COLUMN ball_candidates_json TEXT")
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (8)")
 
 
 def one(sql: str, args: tuple = ()) -> dict | None:

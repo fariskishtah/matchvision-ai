@@ -16,6 +16,8 @@ dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn>=0.35,<1",
   "python-multipart>=0.0.20,<1",
+  # Local shirt-number reading uses the built-in macOS Vision text recognizer.
+  "pyobjc-framework-Vision>=10; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

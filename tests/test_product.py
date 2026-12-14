@@ -110,13 +110,19 @@ def test_upload_job_review_export_and_delete(tmp_path, monkeypatch) -> None:
                     "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(sample)], check=True, timeout=20)
     with TestClient(api.app) as client:
         created = client.post("/api/matches", files={"file": ("fixture.mp4", sample.read_bytes(), "video/mp4")},
-                              data={"title": "Fixture", "team_a": "A", "team_b": "B"})
+                              data={"title": "Fixture", "team_a": "A", "team_b": "B", "competition": " LaLiga "})
         assert created.status_code == 201, created.text
         match_id = created.json()["match"]["id"]
+        assert created.json()["match"]["competition"] == "LaLiga"
+        assert [match["id"] for match in client.get("/api/matches", params={"search": "laliga"}).json()] == [match_id]
+        assert client.patch(f"/api/matches/{match_id}", json={"competition": "Bundesliga"}).json()["competition"] == "Bundesliga"
+        assert client.patch(f"/api/matches/{match_id}", json={"competition": None}).json()["competition"] is None
         thumbnail = client.get(f"/api/matches/{match_id}/thumbnail")
         assert thumbnail.status_code == 200 and thumbnail.headers["content-type"] == "image/jpeg"
-        job = client.post(f"/api/matches/{match_id}/analyze", json={"end_seconds": 1})
+        job = client.post(f"/api/matches/{match_id}/analyze", json={"end_seconds": 1, "profile": "shot_review"})
         assert job.status_code == 202, job.text
+        assert job.json()["params"]["image_size"] == 1600
+        assert job.json()["params"]["frame_stride"] == 1
         job_id = job.json()["job_id"]
         assert client.get(f"/api/jobs/{job_id}").json()["status"] == "queued"
         assert client.post(f"/api/jobs/{job_id}/cancel").json()["status"] == "cancelled"
@@ -235,6 +241,29 @@ def test_possible_shot_requires_observed_release_and_respects_cuts() -> None:
     assert shot_candidates(frames[:2] + [cut], 1280) == []
     predicted = {**frames[2], "ball_status": "predicted"}
     assert shot_candidates(frames[:2] + [predicted], 1280) == []
+    replay = {**frames[2], "play_state": "non_play"}
+    assert shot_candidates(frames[:2] + [replay], 1280) == []
+
+    # A replay transition cannot supply a teammate reception for the live shot.
+    after = {**frames[2], "time_seconds": frames[2]["time_seconds"] + .2,
+             "play_state": "non_play", "controller_track": 2, "possession": "A"}
+    assert shot_candidates(frames + [after], 1280)[0]["classification"] == "possible_shot"
+
+    # If an unassigned player is nearest, the farther teammate is not the shooter.
+    unassigned = {"team": None, "track_id": 2, "box": [690, 245, 760, frames[1]["ball_y"]]}
+    assert shot_candidates([frames[0], {**frames[1], "players": [player, unassigned]}, frames[2]], 1280) == []
+
+
+def test_head_sized_false_ball_is_rejected_without_rejecting_ground_control() -> None:
+    from matchvision.product.analysis import looks_like_player_head
+
+    staff = {"box": [1135, 324, 1202, 469], "confidence": .88}
+    head = {"box": [1157, 322, 1173, 338], "x": 1165, "y": 330, "confidence": .51}
+    assert looks_like_player_head(head, [staff], 720)
+    assert not looks_like_player_head({**head, "confidence": .8}, [staff], 720)
+    at_feet = {**head, "box": [1157, 458, 1173, 474], "y": 466}
+    assert not looks_like_player_head(at_feet, [staff], 720)
+    assert not looks_like_player_head(head, [{**staff, "confidence": .5}], 720)
 
 
 def test_close_possession_waits_for_second_observation_through_one_predicted_gap() -> None:

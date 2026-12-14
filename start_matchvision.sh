@@ -29,7 +29,20 @@ fi
 echo "Preparing Python environment…"
 uv sync --extra test >/dev/null
 echo "Building web application…"
-(cd frontend && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null)
+(
+  cd frontend
+  # Reinstall only when the lockfile changed: npm ci replaces node_modules, and a
+  # node_modules symlink to a *.nosync folder keeps dependencies out of iCloud.
+  if [[ ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+    linked=""
+    if [[ -L node_modules ]]; then linked="$(readlink node_modules)"; fi
+    npm ci --no-audit --no-fund >/dev/null
+    if [[ -n "$linked" && ! -L node_modules ]]; then
+      rm -rf "$linked" && mv node_modules "$linked" && ln -s "$linked" node_modules
+    fi
+  fi
+  npm run build >/dev/null
+)
 
 echo "Starting analysis worker…"
 uv run python -m matchvision.product.worker >"$RUN_DIR/worker.log" 2>&1 &
